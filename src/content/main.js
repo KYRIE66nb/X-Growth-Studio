@@ -183,6 +183,7 @@
       // Never reload a page that might contain an unsaved draft.
       ui.replyGuard.stopRequested = true;
       rgScanSeq++;
+      window.XP.share?.close();
       hidePanelUi(false);
       if (rgPortal) rgPortal.style.display = 'none';
       if (!document.getElementById('xgs-reopen')) {
@@ -199,6 +200,7 @@
     logEvent('info', 'handle.set', { handle: h, fromCache: !!fromCache });
     if (!fromCache) S.saveLastHandle(handle).catch(() => {});
     acct = await S.load(handle);
+    acct.avatar = window.XP.ownerAvatar.read(document, handle) || acct.avatar;
     await syncOnboardingState();
     checkAutoSync();
     watchAnalyticsPaywall();
@@ -1744,6 +1746,16 @@
     }, { passive: true });
   }
 
+  function onPortraitError(event) {
+    const img = event.target;
+    if (!img?.dataset?.ownerInitial) return;
+    const fallback = document.createElement('span');
+    fallback.className = img.className + ' owner-initial';
+    fallback.setAttribute('aria-hidden', 'true');
+    fallback.textContent = img.dataset.ownerInitial;
+    img.replaceWith(fallback);
+  }
+
   function ensureHost() {
     if (!host) {
       host = document.createElement('div');
@@ -1752,6 +1764,7 @@
       shadow = host.attachShadow({ mode: 'closed' });
       shadow.innerHTML = `<style>${window.XP.styles}</style><div class="wrap"></div>`;
       shadow.addEventListener('click', onClick);
+      shadow.addEventListener('error', onPortraitError, true);
       shadow.addEventListener('error', (ev) => {
         const el = ev && ev.target;
         if (el && el.tagName === 'IMG' && el.classList && el.classList.contains('preset-ava-img')) {
@@ -2167,6 +2180,7 @@
     copilotShadow.appendChild(styleEl);
     copilotWrap = document.createElement('div');
     copilotWrap.className = 'wrap cp-portal-wrap';
+    copilotShadow.addEventListener('error', onPortraitError, true);
     copilotShadow.addEventListener('click', onClick);
     copilotShadow.addEventListener('input', (ev) => {
       handleCopilotInput(copilotShadow, ev.target);

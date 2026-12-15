@@ -25,7 +25,7 @@ for (const lang of ['zh','en']) {
       assert.ok(html.includes(lang==='zh'?'定时发帖':'Schedule'));
       assert.ok(html.includes('href="https://github.com/KYRIE66nb/X-Growth-Studio" target="_blank" rel="noopener noreferrer"'));
       assert.equal((html.match(/GitHub Star/g)||[]).length,1);
-      assert.ok(html.includes(lang==='zh'?'开源版 · 1.1.0':'Open source · 1.1.0'));
+      assert.ok(html.includes(lang==='zh'?'开源版 · 1.1.1':'Open source · 1.1.1'));
       assert.ok(!html.includes('premium_sign_up'));
       if (tab==='me') {
         assert.ok(html.includes(lang==='zh'?'未知':'Unknown'));
@@ -98,4 +98,21 @@ test('an article that only has a native article ID keeps its article link',()=>{
   const now = Date.parse('2026-12-15T08:00:00Z');
   const account={...store.emptyAccount('Demo'),posts:[{kind:'article',id:'321',articleId:'321',text:'Article',createdAt:now-15000,impressions:340}]};
   assert.equal(view.buildModel(account,{...store.DEFAULT_SETTINGS,tab:'article'},now).top[0].url,'https://x.com/Demo/article/321');
+});
+
+test('the panel, collapsed view, welcome badge and share cards use the owner portrait',()=>{
+  const share=require('../src/content/share');
+  const avatar='https://pbs.twimg.com/profile_images/1/demo_normal.jpg';
+  const account={...store.emptyAccount('Demo'),avatar,displayName:'Studio Demo'};
+  const m=view.buildModel(account,store.DEFAULT_SETTINGS,Date.now());
+  for(const ui of [{},{collapsed:true},{celebrateModal:true}]) {
+    assert.ok(view.render(m,ui).includes('src="'+avatar+'"'));
+  }
+  assert.equal(share.collect(m).avatar,avatar);
+  assert.equal(share.collectExposure(m,{scope:'7d'}).avatar,avatar);
+  for(const avatar of ['', 'chrome-extension://demo/icons/icon128.png','https://example.org/other.png']){
+    const html=render('zh','me',{...account,avatar});
+    assert.match(html,/class="avatar owner-initial"[^>]*>D<\/span>/);
+    assert.doesNotMatch(html,/icon128.png|example.org/);
+  }
 });

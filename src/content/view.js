@@ -12,6 +12,7 @@
   const C = (root.XP && root.XP.copilot) || (typeof require === 'function' ? require('../core/copilot.js') : null);
   const RG = (root.XP && root.XP.replyGuard) || (typeof require === 'function' ? require('../core/reply-guard.js') : null);
   const AB = (root.XP && root.XP.aiBrain) || (typeof require === 'function' ? require('../core/ai-brain.js') : null);
+  const portrait = root.XP?.ownerAvatar || (typeof require === 'function' ? require('./owner-avatar.js') : null);
   const TZ = (root.XP && root.XP.tz) || (typeof require === 'function' ? require('../core/tz.js') : null);
 
   /* ---------- 语言 ---------- */
@@ -273,7 +274,7 @@
       : null;
     m.lang = LANG;
     m.replyShare = E.replyShare(posts, settings.range, now);
-    m.avatar = acct.avatar || null;
+    m.avatar = portrait.url(acct.avatar) || null;
     m.displayName = acct.displayName || null;
     m.analyticsLocked = !!acct.analyticsLocked && !hasOverview && !m.isEnrolled;
     m.payouts = ocr && ocr.payouts ? ocr.payouts : [];
@@ -455,7 +456,7 @@
 
 
   /** 收起状态的摘要卡：关键数字一屏看完，点任意处展开 */
-  function renderMini(m, logo) {
+  function renderMini(m) {
     const stat = (k, v, cls) => `<div class="mini-s"><div class="mini-k">${k}</div><div class="mini-v${cls ? ' ' + cls : ''}">${v}</div></div>`;
     let sub = '';
     let stats = [];
@@ -490,7 +491,7 @@
     const t = m.top && m.top[0];
     const hot = t ? `<div class="mini-hot"><span class="mini-tag">${L(`${m.settings.range}天爆款`, `Top · ${m.settings.range}d`)}</span><b>${fmtCount(t.impressions)}</b><span class="mini-txt">${esc(t.text)}</span></div>` : '';
     return `<div class="mini" data-act="expand" data-drag="1" role="button" tabindex="0" title="${L('点击展开', 'Click to expand')}">
-      <div class="mini-h"><span class="brand">${logo}${brandName()}</span>${sub ? `<span class="mini-sub">${esc(sub)}</span>` : ''}<span class="mini-open" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span></div>
+      <div class="mini-h"><span class="brand">${ownerImage(m, 'avatar')}${brandName()}</span>${sub ? `<span class="mini-sub">${esc(sub)}</span>` : ''}<span class="mini-open" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span></div>
       ${stats.length ? `<div class="mini-row">${stats.join('')}</div>` : `<div class="mini-sub">${L('点击展开查看收益与爆款', 'Click to see earnings and top posts')}</div>`}
       ${bar}${hot}
     </div>`;
@@ -523,7 +524,7 @@
     return `<div class="foot">
       <span class="sync-st st-${state}" title="${esc(ui.syncNote ? ui.syncNote + '\n' + detail : detail)}"><i></i><span>${esc(text)}</span></span>
       <span class="links">
-        <span class="hx-local">${L("开源版", "Open source")} · 1.1.0</span>
+        <span class="hx-local">${L("开源版", "Open source")} · 1.1.1</span>
         <a class="chip xgs-star" href="https://github.com/KYRIE66nb/X-Growth-Studio" target="_blank" rel="noopener noreferrer" title="${L('在 GitHub 上查看项目并点 Star', 'View and star the project on GitHub')}"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 1.8l3.1 6.4 7.1 1-5.1 5 1.2 7.1-6.3-3.4-6.3 3.4 1.2-7.1-5.1-5 7.1-1Z"/></svg>GitHub Star</a>
       </span>
     </div>`;
@@ -1651,6 +1652,13 @@
     </div>`;
   }
 
+  function ownerImage(m, cls) {
+    const initial = esc((m?.handle || '?')[0].toUpperCase());
+    return m?.avatar
+      ? `<img class="${cls}" src="${esc(m.avatar)}" alt="" data-owner-initial="${initial}" referrerpolicy="no-referrer">`
+      : `<span class="${cls} owner-initial" aria-hidden="true">${initial}</span>`;
+  }
+
   function logoHtml() {
     const url = typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.getURL === 'function'
       ? chrome.runtime.getURL('icons/icon48.png')
@@ -1774,7 +1782,7 @@
     <div class="hint">${help} <a href="${LINKS.analytics}" data-onboard-target="step2">${L('打开分析页 ↗', 'Open Analytics ↗')}</a></div>`;
   }
 
-  function renderCelebrateModal(m, logo, ui) {
+  function renderCelebrateModal(m, ui) {
     ui = ui || {};
     if (ui.celebrateStep === 'spirit') {
       const chips = LANG === 'en'
@@ -1863,7 +1871,7 @@
           <div class="celeb-stage" aria-hidden="true">
             <span class="celeb-sparks">${sparks}</span>
             <span class="celeb-badge">
-              ${m.avatar ? `<img class="celeb-avatar" src="${esc(m.avatar)}" alt="">` : logo}
+              ${ownerImage(m, 'celeb-avatar')}
               <span class="celeb-star">${ICONS.verified}</span>
             </span>
           </div>
@@ -2444,9 +2452,7 @@
     const cachedVoiceSet = o.cachedVoiceSet instanceof Set ? o.cachedVoiceSet : new Set();
 
     const selfCached = cachedVoiceSet.has('');
-    const selfAvaHtml = m && m.avatar
-      ? `<img class="cp-v-ava" src="${esc(m.avatar)}" alt="">`
-      : `<span class="cp-v-ava fb">${esc(String((m && m.handle) || 'M').slice(0, 1).toUpperCase())}</span>`;
+    const selfAvaHtml = ownerImage(m, 'cp-v-ava');
     const selfChip = `<button type="button" class="cp-v-chip${!activeVoiceHandle ? ' on' : ''}" data-act="${esc(acts.select)}" data-v="" aria-pressed="${!activeVoiceHandle ? 'true' : 'false'}">
       <span class="cp-v-avawrap">${selfAvaHtml}${selfCached ? '<i class="cp-v-dot" aria-hidden="true"></i>' : ''}</span>
       <span class="cp-v-name">${L('我的风格', 'My Voice')}</span>
@@ -3079,13 +3085,13 @@
     const logo = logoHtml();
     const inSubView = !!(ui.showSettings);
     if (ui.celebrateModal && !inSubView) {
-      return renderCelebrateModal(m, logo, ui);
+      return renderCelebrateModal(m, ui);
     }
     if (ui.onboardModal && !inSubView) {
       return renderOnboardingModal(m, logo);
     }
     if (ui.collapsed) {
-      return renderMini(m, logo);
+      return renderMini(m);
     }
     const step2Compact = !m.hasOverview
       ? `<a class="ob-step compact" data-onboard-target="step2" href="${LINKS.analytics}">
@@ -3143,7 +3149,7 @@
     return `<div class="card${ui.syncing ? ' is-syncing' : ''}">
       <div class="head" data-drag="1">
         <div class="head-id">
-          ${m.avatar ? `<img class="avatar" src="${esc(m.avatar)}" alt="">` : ''}
+          ${ownerImage(m, 'avatar')}
           <div class="head-meta">
             <span class="who" title="${esc(whoTitle)}">${esc(whoText)}</span>
             <span class="brand head-brand">${logo}<span>${brandName()}</span></span>

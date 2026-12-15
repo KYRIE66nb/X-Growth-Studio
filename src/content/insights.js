@@ -6,6 +6,7 @@
     store:require('../core/store'), discoveryReader:require('./discovery-reader')
   } : root.XP;
 
+  const portrait = root.XP?.ownerAvatar || (typeof require === 'function' ? require('./owner-avatar') : null);
   const same = (a,b) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
   const visible = el => !!el && !el.closest('[hidden], [aria-hidden="true"]') &&
     (!el.checkVisibility || el.checkVisibility({visibilityProperty:true, opacityProperty:true}));
@@ -244,9 +245,10 @@
     const handle=account(doc);
     const result={handle,displayName:'',avatar:'',followers:null,verifiedFollowers:null,daily:{},ocr:null,posts:[],comments:[]};
     const main=doc.querySelector('[data-testid="primaryColumn"]') || doc.querySelector('main');
-    if (!handle || !visible(main)) return result;
+    if (!handle) return result;
     result.displayName=name(switcher(doc),handle);
-    result.avatar=avatar(switcher(doc));
+    result.avatar=portrait.read(doc,handle,pathname);
+    if (!visible(main)) return result;
     if (/^\/i\/account_analytics(?:\/|$)/.test(pathname)) {
       const contentPage=/^\/i\/account_analytics\/content(?:\/|$)/.test(pathname);
       if (!contentPage) analytics(result,lines(main.innerText));
@@ -265,8 +267,6 @@
     }
     if (same(/^\/(\w{1,15})(?:\/(?:with_replies|media|highlights|articles|likes))?\/?$/.exec(pathname)?.[1],handle)) {
       result.displayName ||= name(main.querySelector('[data-testid="UserName"]'),handle);
-      const profileAvatar=main.querySelector('[data-testid="UserAvatar-Container-'+handle+'" i]');
-      if (!profileAvatar?.closest('article')) result.avatar ||= avatar(profileAvatar);
       for (const link of main.querySelectorAll('a[href*="/followers"], a[href*="/verified_followers"]')) {
         const match=/^\/([A-Za-z0-9_]{1,15})\/(?:verified_)?followers\/?$/.exec(link.getAttribute('href'));
         if (!visible(link) || !same(match?.[1],handle) || link.closest('article')) continue;

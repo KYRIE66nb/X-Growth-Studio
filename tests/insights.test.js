@@ -21,7 +21,7 @@ function el(innerText = '', attrs = {}, children = {}) {
 function page(path, text = '', elements = {}, owner = 'Demo') {
   const main = el(text,{},elements);
   const account = el('Studio Demo\n@'+owner,{},{
-    'img[src]':[el('',{src:'https://pbs.twimg.com/profile_images/1/demo.jpg'})]
+    'img[src], img[srcset]':[el('',{src:'https://pbs.twimg.com/profile_images/1/demo.jpg'})]
   });
   const doc = el('', {}, {
     '[data-testid="primaryColumn"]':[main],
@@ -212,14 +212,49 @@ test('external links, inline article mentions, foreign and quoted cards stay out
   assert.ok(snap.posts.every(p=>!p.isArticle));
 });
 
-test('normal and bigger avatar URLs result in identical snapshots',()=>{
+test('uses the current X image source without guessing another image size',()=>{
   const doc=page('/home');
-  const image=doc.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]').querySelector('img[src]');
-  image.getAttribute=()=> 'https://pbs.twimg.com/profile_images/1/demo_normal.jpg';
-  const first=I.read(doc);
-  image.getAttribute=()=> 'https://pbs.twimg.com/profile_images/1/demo_bigger.jpg';
-  assert.equal(first.avatar,image.getAttribute());
-  assert.deepEqual(I.read(doc),first);
+  const image=doc.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]').querySelector('img[src], img[srcset]');
+  const src='https://pbs.twimg.com/profile_images/1/demo_normal.jpg?format=jpg&name=small';
+  image.getAttribute=()=>src;
+  assert.equal(I.read(doc).avatar,src);
+  image.currentSrc='https://pbs.twimg.com/profile_images/2/new.jpg';
+  assert.equal(I.read(doc).avatar,image.currentSrc);
+  const acct=S.emptyAccount('Demo');
+  I.merge(acct,I.read(doc),now);
+  assert.equal(acct.avatar,image.currentSrc);
+  image.closest=selector=>selector.includes('UserAvatar-Container')?el('',{'data-testid':'UserAvatar-Container-Other'}):null;
+  assert.equal(I.read(doc).avatar,'');
+});
+
+test('looks for a background portrait on the owner profile, never a post or another account',()=>{
+  const src='https://pbs.twimg.com/profile_images/1/demo.png';
+  const avatar=el();
+  avatar.style={backgroundImage:'url("'+src+'")'};
+  const doc=page('/demo','',{'[data-testid="UserAvatar-Container-Demo" i]':[avatar]});
+  const button=doc.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
+  button.querySelectorAll=()=>[];
+  assert.equal(I.read(doc).avatar,src);
+  assert.equal(I.read(doc,'/Other').avatar,'');
+  avatar.closest=sel=>sel.includes('article')?el():null;
+  assert.equal(I.read(doc).avatar,'');
+  button.style=avatar.style;
+  assert.equal(I.read(doc,'/home').avatar,src);
+  button.innerText='New Account\n@Other';
+  assert.equal(I.read(doc).avatar,'');
+});
+
+test('uses the signed-in profile link before the main column is ready and ignores unrelated images',()=>{
+  const src='https://pbs.twimg.com/default_profile_images/default_profile_normal.png';
+  const profile=el('',{href:'/Demo'},{'img[src], img[srcset]':[
+    el('',{src:'https://pbs.twimg.com/media/photo.jpg'}),
+    el('',{src:'https://pbs.twimg.com/profile_images/../media/photo.jpg'}),
+    el('',{src:'https://pbs.twimg.com.example.org/profile_images/1/wrong.png'}),
+    el('',{src:'https://pbs.twimg.com/profile_images/1/hidden.png',hidden:true}),
+    el('',{src})
+  ]});
+  const doc=el('',{},{'a[data-testid="AppTabBar_Profile_Link"]':[profile]});
+  assert.equal(I.read(doc).avatar,src);
 });
 
 test('dated analytics rows preserve earlier fields and ignore unrelated totals, percentages and invalid dates',()=>{
@@ -303,7 +338,7 @@ test('single-post analytics rows do not become daily totals or copy somebody els
 });
 
 test('switching accounts and non-profile routes never attach a timeline avatar to the owner',()=>{
-  const profileImages=el('',{}, {'img[src]':[el('',{src:'https://pbs.twimg.com/profile_images/2/other.jpg'})]});
+  const profileImages=el('',{}, {'img[src], img[srcset]':[el('',{src:'https://pbs.twimg.com/profile_images/2/other.jpg'})]});
   const scope={'[data-testid^="UserAvatar-Container-"]':[profileImages]};
   const doc = page('/Demo/status/1','',scope);
   const selector = doc.querySelector.bind(doc);

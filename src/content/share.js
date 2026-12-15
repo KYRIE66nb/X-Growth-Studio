@@ -1048,7 +1048,7 @@
       font(g, 46, 800);
       g.textAlign = 'center';
       g.textBaseline = 'middle';
-      g.fillText((d.displayName || d.handle || '?').slice(0, 1).toUpperCase(), ax + as / 2, ay + as / 2 + 2);
+      g.fillText((d.handle || '?')[0].toUpperCase(), ax + as / 2, ay + as / 2 + 2);
     }
     g.restore();
     g.save();
@@ -3043,6 +3043,7 @@ button.b.loading { opacity: .88; cursor: progress; }
 
   const api = {
     open,
+    close,
     fillComposerText,
     postToX,
     findSendButton,

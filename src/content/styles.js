@@ -808,8 +808,11 @@ b { font-weight: 700; }
   animation: xp-badge-pop .56s cubic-bezier(.2, 1.35, .4, 1) both;
 }
 .celeb-avatar { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; display: block; }
-.celeb-badge .logo { width: 38px; height: 38px; }
-.celeb-badge .dot { width: 28px; height: 28px; }
+.mini-h .avatar { width: 20px; height: 20px; font-size: 11px; }
+.avatar.owner-initial, .celeb-avatar.owner-initial, .cp-v-ava.owner-initial {
+  display: inline-grid; place-items: center; color: var(--blue); background: var(--soft); font-weight: 700;
+}
+.celeb-avatar.owner-initial { font-size: 28px; }
 .celeb-star {
   position: absolute; right: -2px; bottom: -2px; width: 22px; height: 22px; border-radius: 50%;
   background: var(--bg); box-shadow: 0 2px 8px rgba(0, 0, 0, .16);
