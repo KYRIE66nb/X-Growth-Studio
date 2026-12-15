@@ -206,7 +206,7 @@
         } catch (e) {
           check();
           errors.add(e.message);
-          if (/429|rate limit|限流|sign.in required|tab was opened|page changed/i.test(e.message)) {
+          if (/429|rate limit|限流|sign.in required|tab was opened|page changed|account changed/i.test(e.message)) {
             if (!rows.length) throw e;
             return { rows, warning: [...errors].join(' · ') };
           }

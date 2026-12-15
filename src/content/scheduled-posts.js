@@ -5,7 +5,8 @@
   function config(settings) {
     const providerId = settings.aiProvider || 'glm';
     const custom = providerId === 'openai-compatible';
-    return { providerId, model: custom ? (settings.aiModel || '').trim() : '',
+    const model = providerId === 'x-grok' ? settings.xaiModel : custom ? settings.aiModel : '';
+    return { providerId, model: (model || '').trim(),
       baseUrl: custom ? (settings.aiBaseUrl || '').trim().replace(/\/+$/, '') : '' };
   }
 
@@ -66,6 +67,9 @@
       const retry = attempt ? '\n上次未通过校验：' + error + '。请重新写一句完整的短帖，中文不超过 80 字，英文不超过 180 个字符。' : '';
       const result = await generate(prompt + retry, { settings, providerId: job.providerId, timeoutMs: 55000,
         threadDraft: job.providerId === 'openai-compatible' });
+      if (job.providerId === 'x-grok' && ((!result?.ok && !result?.error) || (result?.provider && result.provider !== 'x-grok'))) {
+        throw new Error(L('X Grok 当前不可用，请检查配置或选择其他模型。','X Grok is unavailable. Check the settings or choose another provider.'));
+      }
       if (!result?.ok) {
         if (!['API 返回内容为空','模型输出被截断'].includes(result?.error)) {
           throw new Error(result?.error || L('生成失败', 'Generation failed'));
@@ -81,16 +85,16 @@
     throw new Error(error + L('。已重写一次，未发布。', '. Retried generation once. Nothing published.'));
   }
 
-  async function execute(job, { current, loadSettings, generate, L }) {
+  async function execute(job, { current, loadSettings, generate, publish, L }) {
     async function verify() {
       const settings = await loadSettings();
       if (!current(job.owner)) throw new Error(L('请检查 X 登录账号', 'Check your X account'));
       const now = Date.now();
       if (!Number.isFinite(job.when) || now < job.when || now - job.when > 900000) {
-        throw new Error(L('已超出草稿计划时间窗口', 'Outside the scheduled window'));
+        throw new Error(L('已超出计划时间窗口', 'Outside the scheduled window'));
       }
       const fields = config(settings);
-      if (!['glm','openai-compatible'].includes(job.providerId) ||
+      if (!['x-grok','glm','openai-compatible'].includes(job.providerId) ||
           Object.keys(fields).some(k => fields[k] !== job[k])) {
         throw new Error(L('模型配置已更改，请重新定时', 'AI configuration changed. Reschedule this post.'));
       }
@@ -107,7 +111,15 @@
       ({text} = await draft(job, {verify, generate, L}));
     }
     await verify();
-    return { ok: true, draftText: text };
+    if (job.autoPublish !== true) return { ok: true, draftText: text };
+    if (typeof publish !== 'function') throw new Error(L('当前页面无法发布，请检查 X 编辑器。','The X composer is unavailable.'));
+    // Single submission outside the model retry loop. An ambiguous result must never trigger a resend.
+    const unknown = L('发布结果未知，请到 X 核对。未重试。', 'Publication unconfirmed. Check X. No retry was attempted.');
+    let result;
+    try { result = await publish(text); }
+    catch { throw new Error(unknown); }
+    if (result?.ok !== true) throw new Error(result?.error || unknown);
+    return { ok: true, published: true, draftText: text };
   }
 
   function open({ owner, settings, dark, current, generate }) {
@@ -125,8 +137,9 @@
       input,textarea{width:100%;box-sizing:border-box;display:block;margin-top:5px;resize:vertical}
       button{cursor:pointer;flex:none}button:disabled{opacity:.6}form button{width:100%;font-weight:bold}
       button[type=submit]{background:#0875c1;color:white;margin-top:8px}output{white-space:pre-wrap;overflow-wrap:anywhere}
-      #fixed{display:flex;align-items:center;gap:8px;margin:10px 0;font-weight:600}#fixed[hidden]{display:none}
-      #fixed input{width:16px;height:16px;accent-color:#0875c1;margin:0}
+      #fixed,.auto{display:flex;align-items:center;gap:8px;margin:10px 0;font-weight:600}#fixed[hidden]{display:none}
+      #fixed input,.auto input{width:16px;height:16px;accent-color:#0875c1;margin:0}
+      #scope{border-radius:10px;padding:10px 12px;background:${dark?'#392812':'#fff4df'};color:${dark?'#ffda95':'#724405'}}
       .review{display:flex;align-items:center;gap:12px;margin-top:8px;flex-wrap:wrap}
       .review button{font-weight:600;padding:5px 10px}.review a{text-decoration:underline}
       article>div{min-width:0}article .copy{white-space:pre-wrap}output:empty{display:none}
@@ -134,40 +147,61 @@
       header.history{margin-top:16px}form p{font-size:13px;margin:8px 0 12px}
       @media(max-width:520px){dialog{padding:16px;width:calc(100vw - 52px)}article{flex-direction:column;align-items:flex-start}}
       article{border-top:1px solid #8195ab50;padding:14px 0;overflow-wrap:anywhere}a{color:${dark?'#79ceff':'#0064a3'}}
-    </style><dialog aria-labelledby="scheduled-title"><header><h2 id="scheduled-title">${L('定时草稿','Schedule a draft')}</h2>
+    </style><dialog aria-labelledby="scheduled-title"><header><h2 id="scheduled-title">${L('定时发帖','Schedule a post')}</h2>
     <button id="close" aria-label="${L('关闭','Close')}">×</button></header>
     <p>@${esc(owner)} · ${esc(name ? L(name.zh,name.en) : provider.providerId)} ${esc(provider.model)}</p>
     <form><label>${L('主题和写作要求','Topic and instructions')}
     <textarea required maxlength="1000" rows="3" placeholder="${L('例如，用中文聊聊独立开发者如何找到第一批用户，轻松一点','Example: A casual post on finding your first customers')}"></textarea></label>
-    <label>${L('草稿就绪时间','Prepare at')} · ${esc(Intl.DateTimeFormat().resolvedOptions().timeZone)}
+    <label>${L('计划时间','Scheduled time')} · ${esc(Intl.DateTimeFormat().resolvedOptions().timeZone)}
     <input type="datetime-local" required></label>
-    <p>${L('单帖最多 280 加权字符。可先预览并选定正文，也可到时生成。草稿保存在本机，需自行到 X 确认发布。','Preview now or generate later. Drafts up to 280 weighted characters are saved locally. Review and publish manually on X.')}</p>
+    <p>${L('单帖最多 280 加权字符。可先预览并选定正文，也可到时生成。默认仅保存到本机，供你确认。','Preview now or generate later, up to 280 weighted characters. By default, drafts are saved locally for review.')}</p>
     <p>${L('每次生成最多重写一次，模型可能计费。请保持浏览器运行、账号登录。延迟超过 15 分钟会跳过。','Invalid drafts are retried once. Fees may apply. Keep the browser running and stay signed in. Skipped if over 15 minutes late.')}</p>
     <button type="button" id="preview">${L('仅生成预览','Preview only')}</button>
     <output role="status"></output>
     <label id="fixed" hidden><input type="checkbox">${L('保留这条预览，到时不再调用模型','Keep this exact preview without calling the model again')}</label>
+    <label class="auto"><input type="checkbox" id="auto-publish" aria-describedby="scope">${L('到时自动公开发布一条帖子','Automatically publish one public post')}</label>
+    <p id="scope" role="status" hidden></p>
     <button type="submit">${L('添加定时草稿','Schedule draft')}</button></form>
     <header class="history"><b>${L('草稿与计划','Drafts and schedules')}</b>
     <button id="refresh">${L('刷新','Refresh')}</button></header><section></section></dialog>`;
     const find = s => shadow.querySelector(s);
     const dialog = find('dialog'), topic = find('textarea'), when = find('input'), status = find('output');
     const fixed = find('#fixed'), usePreview = find('#fixed input'), submit = find('button[type=submit]');
+    const auto = find('#auto-publish'), scope = find('#scope');
     let preview = null;
     function syncMode() {
+      scope.hidden = !auto.checked;
+      if (auto.checked) {
+        const time = when.value.replace('T',' ');
+        const exact = preview && usePreview.checked;
+        const mode = exact ? L('预览正文','the exact preview') : L('届时生成的内容，不再确认','a newly generated post without further review');
+        scope.textContent = L(
+          `@${owner} 将于 ${time} 公开发布${mode}。请保持浏览器运行、账号登录、X 编辑器可用。失败或结果不明时不会重发。`,
+          `@${owner} will publicly share ${mode} at ${time}. Keep your browser open, stay signed in and leave the X composer available. Failed or unconfirmed submissions are never retried.`);
+        submit.textContent = exact ? L('确认定时发布这条正文','Schedule this exact post') : L('确认到时生成并公开发布','Schedule generation and publication');
+        return;
+      }
       submit.textContent = preview && usePreview.checked ? L('定时保存这条正文','Schedule this exact draft')
         : preview ? L('到时重新生成草稿','Regenerate at the scheduled time') : L('添加定时草稿','Schedule draft');
     }
     function clearPreview() {
       preview = null;
+      auto.checked = false;
       usePreview.checked = false;
       fixed.hidden = true;
       status.textContent = '';
       syncMode();
     }
-    usePreview.onchange = syncMode;
+    auto.checked = false;
+    auto.onchange = syncMode;
+    function resetApproval() {
+      auto.checked = false;
+      syncMode();
+    }
+    usePreview.onchange = resetApproval;
     const date = new Date(Date.now() + 10 * 60000);
     when.value = new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0,16);
-    const labels = { scheduled:L('已计划','Scheduled'),running:L('生成中','Running'),ready:L('待确认','Ready for review'),
+    const labels = { scheduled:L('已计划','Scheduled'),running:L('执行中','Running'),sent:L('已发布','Published'),ready:L('待确认','Ready for review'),
       failed:L('失败','Failed'),cancelled:L('已取消','Cancelled'),missed:L('已错过','Missed') };
     function render(jobs) {
       const list = find('section');
@@ -176,7 +210,8 @@
       const ordered = jobs.slice().sort((a,b) => priority(a)-priority(b) || (priority(a) ? b.when-a.when : a.when-b.when));
       for (const job of ordered) {
         const row = document.createElement('article');
-        row.innerHTML = `<div><small>${esc(new Date(job.when).toLocaleString())} · ${esc(labels[job.status] || job.status)}</small>
+        const mode = job.autoPublish ? L('自动发布','Auto-publish') : L('仅草稿','Draft only');
+        row.innerHTML = `<div><small>${esc(new Date(job.when).toLocaleString())} · ${esc(labels[job.status] || job.status)}${job.status === 'sent' ? '' : ' · ' + mode}</small>
           <div class="copy">${esc(job.draftText || job.approvedText || job.topic)}</div>
           <small>${[job.approvedText ? L('已选定正文', 'Exact preview') : '', esc(job.error || '')].filter(Boolean).join(' · ')}</small></div>`;
         if (job.status === 'ready' && job.draftText) {
@@ -218,7 +253,7 @@
     let busy = false;
     function setBusy(value) {
       busy = value;
-      find('#preview').disabled = submit.disabled = usePreview.disabled = value;
+      find('#preview').disabled = submit.disabled = usePreview.disabled = auto.disabled = value;
       topic.readOnly = when.readOnly = value;
     }
     async function request(action, fields = {}) {
@@ -254,7 +289,9 @@
         if (action === 'add') {
           topic.value = '';
           clearPreview();
-          status.textContent = fields.approvedText ? L('已安排保存预览正文','Exact draft scheduled')
+          status.textContent = fields.autoPublish
+            ? L('已安排自动公开发布，可在下方取消。','Public post scheduled. Cancel it below if needed.')
+            : fields.approvedText ? L('已安排保存预览正文','Exact draft scheduled')
             : L('已安排到时生成草稿','Draft generation scheduled');
         }
       } catch (e) {
@@ -274,6 +311,10 @@
         when.reportValidity();
         return;
       }
+      if (provider.providerId === 'x-grok' && (!name || !root.XP.aiBrain.isProviderReady(settings))) {
+        status.textContent = L('X Grok 暂不可用，请配置 xAI API 或选择其他模型。','X Grok unavailable. Configure the xAI API or choose another model.');
+        return;
+      }
       if (!root.XP.aiBrain.isProviderReady(settings)) {
         status.textContent = L('请先在设置里配置模型','Configure your AI provider in settings first');
         return;
@@ -287,9 +328,13 @@
         }
         fields.approvedText = preview.text;
       }
+      if (action === 'add' && auto.checked) fields.autoPublish = true;
       return request(action, fields);
     }
-    when.oninput = () => when.setCustomValidity('');
+    when.oninput = () => {
+      when.setCustomValidity('');
+      resetApproval();
+    };
     topic.oninput = clearPreview;
     find('#preview').onclick = () => prepare('preview');
     find('form').onsubmit = event => {

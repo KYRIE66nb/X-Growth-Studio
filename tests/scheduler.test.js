@@ -474,3 +474,44 @@ test('ready text survives restart without regeneration and is scoped to its owne
   assert.deepEqual((await restarted.request('list', {owner:'Bob'})).jobs, []);
   assert.deepEqual(restarted.sent, []);
 });
+
+test('explicit public schedules survive reload and never dispatch twice even after an interrupted response', async () => {
+  for (const confirmed of [false,true]) {
+    const f=fixture({ send:(_,msg)=> {
+      if (msg.type==='xguru:schedule-ready') return {ok:true};
+      assert.equal(msg.job.autoPublish,true);
+      if(!confirmed) throw Error('Connection lost');
+      return {ok:true,published:true,draftText:'Scheduled message'};
+    }});
+    const when=f.now()+1000;
+    const req={id:'launch',topic:'Launch',when,providerId:'x-grok',autoPublish:true};
+    const created=await f.request('add',req);
+    assert.equal(created.ok,true);
+    assert.equal(created.jobs[0].autoPublish,true);
+    assert.equal((await f.request('add',{...req,autoPublish:false})).ok,false);
+    f.setNow(when);
+    await Promise.all([f.alarm(req.id),f.alarm(req.id)]);
+    const restart=fixture({jobs:f.jobs()});
+    await restart.scheduler.idle();
+    await restart.alarm(req.id);
+    const saved=restart.jobs()[0];
+    assert.equal(saved.status,confirmed?'sent':'failed');
+    if (confirmed) assert.equal(saved.draftText,'Scheduled message');
+    else assert.match(saved.error,/核对|Check X/);
+    assert.equal(f.sent.filter(({message})=>message.type==='xguru:schedule-run').length,1);
+    assert.equal(restart.sent.length,0);
+  }
+});
+
+test('a draft acknowledgement is not publication, and legacy schedules stay drafts after restart', async()=>{
+  const f=fixture();
+  const when=f.now()+1000;
+  const input={topic:'Launch',when};
+  assert.equal((await f.request('add',input)).ok,true);
+  assert.equal((await f.request('add',{...input,autoPublish:'true'})).ok,false);
+  assert.equal((await f.request('add',{...input,autoPublish:true})).jobs.length,2);
+  f.setNow(when);
+  await Promise.all(f.jobs().map(job=>f.alarm(job.id)));
+  assert.equal(f.jobs().find(job=>!job.autoPublish).status,'ready');
+  assert.equal(f.jobs().find(job=>job.autoPublish).status,'failed');
+});

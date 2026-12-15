@@ -2,6 +2,9 @@
   'use strict';
 
   function getPermissionTarget(settings) {
+    if (settings?.aiProvider === 'x-grok' && String(settings.xaiModel || '').trim()) {
+      return { origin: 'https://api.x.ai', pattern: 'https://api.x.ai/*' };
+    }
     if (!settings || settings.aiProvider !== 'openai-compatible') return null;
     try {
       const url = new URL(String(settings.aiBaseUrl || '').trim());
@@ -49,15 +52,19 @@
         const settings = stored.settings || {};
         zh = settings.lang === 'zh' || ((!settings.lang || settings.lang === 'auto') && /^zh/i.test(chrome.i18n.getUILanguage()));
         document.documentElement.lang = zh ? 'zh-CN' : 'en';
-        document.getElementById('heading').textContent = L('自定义 API 访问权限', 'Custom API access');
-        document.getElementById('instructions').textContent = L('选择自定义 API 并保存设置后，在此确认访问权限。', 'Select Custom and save your settings above, then allow access here.');
+        document.getElementById('heading').textContent = L('模型 API 访问权限', 'Model API access');
+        document.getElementById('instructions').textContent = L('请先保存模型设置，再核对下方地址并允许访问。', 'Save model settings first, then check the host and allow access below.');
         document.getElementById('origin-label').textContent = L('已保存的 API 来源', 'Saved API origin');
         document.getElementById('scope-note').textContent = L('权限适用于此 API 主机；Chrome 可能同时授权该主机的其他端口。', 'Permission applies to this API host. Chrome may grant access across its ports.');
         button.textContent = L('允许访问 API', 'Allow API access');
         const saved = getPermissionTarget(settings);
         document.getElementById('origin').textContent = saved ? saved.origin : '—';
         if (!saved) {
-          status.textContent = L('请选择自定义 API，并保存 HTTPS 地址或 HTTP 本机回环地址。', 'Select a custom API and save an HTTPS URL or an HTTP loopback URL.');
+          status.textContent = settings.aiProvider === 'x-grok'
+            ? L('请先保存 xAI 模型名和密钥。', 'Save your xAI model ID and key first.')
+            : settings.aiProvider === 'openai-compatible'
+              ? L('请先保存 HTTPS 地址或 HTTP 本机回环地址。', 'Save an HTTPS URL or an HTTP loopback URL.')
+              : L('智谱无需额外授权。', 'GLM needs no additional host permissions.');
           return;
         }
         const granted = await chrome.permissions.contains({ origins: [saved.pattern] });

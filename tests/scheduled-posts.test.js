@@ -109,7 +109,8 @@ test('GLM is the default and a changed model cannot produce a draft', async()=>{
   assert.deepEqual(prompts,[]);
 });
 
-test('a review draft appears on storage update and only copies on click; composer link contains no draft text', async () => {
+async function openFixture() {
+  const requests=[];
   const vm = require('node:vm');
   const fs = require('node:fs');
   const copied = [];
@@ -117,7 +118,7 @@ test('a review draft appears on storage update and only copies on click; compose
   const listeners = new Set();
   function node(tag) {
     return {
-      tag, children: [],
+      tag, children: [], checked: false, setCustomValidity() {},
       set textContent(value) { this.text = value; this.children = []; },
       get textContent() { return this.text; },
       set innerHTML(value) { this.html = value; this.firstChild = node('div'); },
@@ -134,17 +135,22 @@ test('a review draft appears on storage update and only copies on click; compose
     };
   }
   const context = vm.createContext({
-    XP: { view: { L:zh=>zh, esc:String }, aiBrain: { getProvider:()=>null } },
+    XP: { view: { L:zh=>zh, esc:String }, aiBrain: { getProvider:()=>null, isProviderReady:()=>true } },
     chrome: {
-      runtime: { sendMessage: async () => ({ ok:true, jobs:[] }) },
+      runtime: { sendMessage: async msg => { requests.push(msg); return { ok:true, jobs:[] }; } },
       storage: { onChanged: { addListener:fn=>listeners.add(fn), removeListener:fn=>listeners.delete(fn) } },
     },
     document: { createElement:node, body:node('body') },
     navigator: { clipboard: { writeText:async text=>copied.push(text) } },
   });
   vm.runInContext(fs.readFileSync(require.resolve('../src/content/scheduled-posts'),'utf8'),context);
-  context.XP.scheduledPosts.open({ owner:'Demo', settings:{}, current:()=>true });
+  context.XP.scheduledPosts.open({ owner:'Demo', settings:{}, current:()=>true, generate:async()=>({ok:true,text:'Preview draft'}) });
   await new Promise(resolve=>setImmediate(resolve));
+  return { nodes,listeners,copied,requests };
+}
+
+test('a review draft appears on storage update and only copies on click; composer link contains no draft text', async () => {
+  const {nodes,listeners,copied}=await openFixture();
   const ready = { owner:'demo', status:'ready', draftText:'Draft for review', when:Date.now() };
   for (const notify of listeners) notify({xguruScheduledPosts:{newValue:[ready,{...ready,owner:'Other'}]}},'local');
   const rows = nodes.get('section').children;
@@ -158,4 +164,88 @@ test('a review draft appears on storage update and only copies on click; compose
   assert.deepEqual(copied,['Draft for review']);
   nodes.get('#close').onclick();
   assert.equal(listeners.size,0);
+});
+
+test('only an explicit boolean opt-in submits the exact preview, without generation or an automatic retry', async () => {
+  const {job,env,sent,prompts}=setup();
+  const approvedText='Ready for the launch.';
+  const publish=async text=>{ sent.push(text); return {ok:true}; };
+  for (const autoPublish of [false, undefined, 'true', 1]) {
+    assert.deepEqual(await execute({...job,approvedText,autoPublish},{...env,publish}), {ok:true,draftText:approvedText});
+  }
+  assert.deepEqual(sent,[]);
+  const result=await execute({...job,approvedText,autoPublish:true},{...env,publish});
+  assert.deepEqual(result,{ok:true,published:true,draftText:approvedText});
+  assert.deepEqual(sent,[approvedText]);
+  assert.deepEqual(prompts,[]);
+});
+
+test('generation can recover once, but submission is attempted once and only after rechecking the account', async () => {
+  for (const outcome of [undefined, {ok:false,error:'Editor unavailable'}, 'throw']) {
+    const {job,env,prompts,sent}=setup('', 'A new idea.');
+    const publish=async text=>{
+      sent.push(text);
+      if (outcome==='throw') throw Error('Disconnected');
+      return outcome;
+    };
+    await assert.rejects(execute({...job,autoPublish:true},{...env,publish}),/未重试|未知|Editor unavailable/);
+    assert.deepEqual(sent,['A new idea.']);
+    assert.equal(prompts.length,2);
+  }
+  const {job,env,prompts,sent}=setup('Draft');
+  await assert.rejects(execute({...job,autoPublish:true},{...env,current:()=>prompts.length===0}),/账号/);
+  assert.deepEqual(sent,[]);
+});
+
+test('x-grok results must originate from Grok, with no silent provider fallback', async () => {
+  const {job,env,settings,sent}=setup();
+  settings.aiProvider='x-grok';
+  settings.aiModel='unrelated-model';
+  settings.xaiModel='grok-test';
+  const request={...job,...config(settings),autoPublish:true};
+  assert.equal(request.model,settings.xaiModel);
+  const response=await execute(request,{...env,generate:async(_p,opts)=>{
+    assert.equal(opts.providerId,'x-grok');
+    return {ok:true,provider:'x-grok',text:'Post from the selected model'};
+  },publish:async text=>{sent.push(text);return {ok:true};}});
+  assert.equal(response.published,true);
+  await assert.rejects(execute(request,{...env,generate:async()=>({ok:true,provider:'glm',text:'Unexpected fallback'})}), /Grok/);
+  settings.xaiModel='another-model';
+  await assert.rejects(execute(request,env), /配置/);
+  assert.deepEqual(sent,['Post from the selected model']);
+});
+
+test('form resets publication permission after content, time, preview or task changes', async()=>{
+  const {nodes,requests}=await openFixture();
+  const checkbox=nodes.get('#auto-publish');
+  const submit=()=>nodes.get('form').onsubmit({preventDefault(){}});
+  const approve=()=>{
+    checkbox.checked=true;
+    checkbox.onchange();
+    assert.match(nodes.get('#scope').textContent,/@Demo.*公开发布/);
+    assert.ok(nodes.get('#scope').textContent.includes(nodes.get('input').value.replace('T',' ')));
+    assert.match(nodes.get('button[type=submit]').textContent,/确认/);
+  };
+  nodes.get('textarea').value='Write about a product launch';
+  await submit();
+  assert.equal(requests.at(-1).action,'add');
+  assert.equal(requests.at(-1).autoPublish,undefined);
+  nodes.get('textarea').value='Prepare a second post';
+  approve();
+  nodes.get('textarea').oninput();
+  assert.equal(checkbox.checked,false);
+  approve();
+  nodes.get('input').oninput();
+  assert.equal(checkbox.checked,false);
+  approve();
+  await nodes.get('#preview').onclick();
+  assert.equal(checkbox.checked,false);
+  approve();
+  nodes.get('#fixed input').onchange();
+  assert.equal(checkbox.checked,false);
+  approve();
+  await submit();
+  assert.equal(requests.at(-1).approvedText,'Preview draft');
+  assert.equal(requests.at(-1).autoPublish,true);
+  assert.equal(checkbox.checked,false);
 });

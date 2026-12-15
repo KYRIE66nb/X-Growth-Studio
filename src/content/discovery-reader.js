@@ -79,17 +79,17 @@
       const path = /^\/([a-zA-Z0-9_]{1,15})\/status\/(\d{1,25})\/?$/.exec(url.pathname);
       if (!path || !pageIdentity(url.href) || posts.has(path[2])) continue;
       const [, authorHandle, id] = path;
-      const handles = header.innerText?.match(/@[a-zA-Z0-9_]{1,15}\b/g);
-      if (handles?.length && !handles.some(h => h.slice(1).toLowerCase() === authorHandle.toLowerCase())) continue;
+      const displayed = header.innerText?.match(/@[a-zA-Z0-9_]{1,15}\b/g)?.at(-1);
+      if (displayed && displayed.slice(1).toLowerCase() !== authorHandle.toLowerCase()) continue;
       const blue = hasBlueBadge(header, doc.defaultView);
       posts.set(id, {
         id, authorHandle, text:text.slice(0,12000), lang:body.getAttribute('lang') || '',
         createdAt:Date.parse(time.getAttribute('datetime')) || 0,
         isBlueVerified:blue, verifiedType:blue ? 'Blue' : '', protectedAuthor:false, inReplyToStatusId:'',
-        likes:metric(card.querySelector('[data-testid="like"], [data-testid="unlike"]')),
-        reposts:metric(card.querySelector('[data-testid="retweet"], [data-testid="unretweet"]')),
-        replies:metric(card.querySelector('[data-testid="reply"]')),
-        views:metric(card.querySelector('a[href*="/analytics"]')),
+        likes:metric(first('[data-testid="like"], [data-testid="unlike"]')),
+        reposts:metric(first('[data-testid="retweet"], [data-testid="unretweet"]')),
+        replies:metric(first('[data-testid="reply"]')),
+        views:metric(first('a[href*="/analytics"]')),
       });
       if (posts.size >= MAX_POSTS) break;
     }
@@ -109,6 +109,14 @@
       if (current !== expected || doc.visibilityState !== 'hidden') {
         respond({ok:false, error:'Discovery page changed or opened'});
         return false;
+      }
+      if (msg.owner && win.XP?.insights) {
+        const currentOwner = win.XP.insights.account(doc);
+        if (!currentOwner) { respond({ok:true,ready:false,posts:[]}); return false; }
+        if (currentOwner.toLowerCase() !== msg.owner.toLowerCase()) {
+          respond({ok:false,error:'X account changed'});
+          return false;
+        }
       }
       const now = clock();
       if (current !== identity) {

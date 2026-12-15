@@ -23,6 +23,6 @@ button:hover { filter:brightness(1.1) }
 button:disabled { cursor:default; color:var(--muted); background:var(--line) }
 [role=status]:empty { display:none }
 label{display:block;margin:14px 0;font-weight:600}
-select,#custom input:not([type=checkbox]){font:inherit;color:inherit;background:var(--surface);border:1px solid var(--line);border-radius:9px;padding:8px}
-#custom input:not([type=checkbox]){display:block;margin-top:4px;box-sizing:border-box;width:100%}
+select,:is(#custom,#xai) input:not([type=checkbox]){font:inherit;color:inherit;background:var(--surface);border:1px solid var(--line);border-radius:9px;padding:8px}
+:is(#custom,#xai) input:not([type=checkbox]){display:block;margin-top:4px;box-sizing:border-box;width:100%}
 #glm{margin-top:20px}

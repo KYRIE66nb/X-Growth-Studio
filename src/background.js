@@ -3,7 +3,7 @@
  * 工具栏优先切换当前 X 页的面板。旧页面未加载脚本时保留原页并另开首页。
  */
 if (typeof importScripts === 'function') {
-  importScripts('core/scheduler.js');
+  importScripts('core/scheduler.js', 'core/workspace.js');
 }
 
 (function (root) {
@@ -212,10 +212,30 @@ if (typeof importScripts === 'function') {
     };
   }
 
+  async function getXaiConfig() {
+    const saved = await chrome.storage.local.get(['settings','xgsXaiKey']);
+    const model = String(saved.settings?.xaiModel || '').trim();
+    const apiKey = String(saved.xgsXaiKey || '').trim();
+    if (!model || !apiKey) throw new Error('请先在扩展选项中保存 xAI 模型和密钥 / Save your xAI model ID and key in extension options first');
+    return {baseUrl:'https://api.x.ai/v1', model, apiKey, fixedXai:true};
+  }
+
+  async function callGrok(prompt) {
+    return callOpenAiCompat({...await getXaiConfig(), prompt});
+  }
+
   async function checkScheduleProvider(job) {
     if (job.providerId === 'glm') {
       const saved = await chrome.storage.local.get('xguruGlmKey');
       if (!String(saved.xguruGlmKey || '').trim()) throw new Error('请先在扩展选项中保存智谱密钥 / Save the GLM key in extension options first');
+    } else if (job.providerId === 'x-grok') {
+      const config = await getXaiConfig();
+      if (job.model && config.model !== job.model) {
+        throw new Error('xAI 模型已变化，请重新设置任务 / xAI model changed. Reschedule this post.');
+      }
+      if (!await chrome.permissions.contains({origins:['https://api.x.ai/*']})) {
+        throw new Error('请先在扩展选项中授权 xAI / Grant xAI access in extension options first');
+      }
     } else if (job.providerId === 'openai-compatible') {
       if (!job.baseUrl || !await chrome.permissions.contains({ origins: [new URL(job.baseUrl).origin + '/*'] })) {
         throw new Error('请先在扩展选项中授权当前 API / Grant this API access in extension options first');
@@ -234,6 +254,17 @@ if (typeof importScripts === 'function') {
     });
   }
 
+  async function callSavedCustom(payload) {
+    const saved = await chrome.storage.local.get(['settings','xgsModelKey']);
+    const baseUrl = String(saved.settings?.aiBaseUrl || '').trim().replace(/\/+$/, '');
+    const model = String(saved.settings?.aiModel || '').trim();
+    if (!baseUrl || !model || baseUrl !== String(payload?.baseUrl || '').trim().replace(/\/+$/, '') ||
+        model !== String(payload?.model || '').trim()) {
+      throw Error('自定义 API 配置已变化，请重新打开面板 / Reopen the panel after changing API settings.');
+    }
+    return callOpenAiCompat({baseUrl, model, apiKey:saved.xgsModelKey, prompt:payload.prompt});
+  }
+
   async function callOpenAiCompat(payload) {
     const baseUrl = String((payload && payload.baseUrl) || '').trim().replace(/\/+$/, '');
     const model = String((payload && payload.model) || '').trim() || 'gpt-4o-mini';
@@ -244,7 +275,7 @@ if (typeof importScripts === 'function') {
     if (!payload.fixedGlm) {
       const u = new URL(baseUrl);
       const local = u.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname);
-      if ((!local && u.protocol !== 'https:') || u.username || u.password || u.hostname.includes('*')) {
+      if (u.search || u.hash || (!local && u.protocol !== 'https:') || u.username || u.password || u.hostname.includes('*')) {
         throw new Error('请使用 HTTPS 或本机回环 API / Use HTTPS or a loopback API');
       }
       if (!await chrome.permissions.contains({ origins: [`${u.origin}/*`] })) {
@@ -269,14 +300,16 @@ if (typeof importScripts === 'function') {
         }),
       });
       if (!res.ok) {
+        if (payload.fixedXai) {
+          throw new Error(`xAI API 请求失败 (HTTP ${res.status}) / Check your xAI API key, model and quota.`);
+        }
         if (payload.fixedGlm) {
           if (res.status === 401) throw new Error('智谱身份验证失败 (401)，请在扩展程序选项中更换智谱密钥');
           const data = await res.json().catch(() => null);
           const code = String(data?.error?.code || '').replace(/[^0-9]/g, '').slice(0, 8);
           throw new Error(`智谱 GLM 请求失败 (HTTP ${res.status}${code ? ', ' + code : ''})`);
         }
-        const detail = await res.text().catch(() => '');
-        throw new Error(`API 请求失败 (${res.status})${detail ? `: ${detail.slice(0, 120)}` : ''}`);
+        throw new Error(`API 请求失败 (${res.status})`);
       }
       const data = await res.json();
       const choice = data?.choices?.[0];
@@ -317,14 +350,15 @@ if (typeof importScripts === 'function') {
         readDiscovery(msg).then(sendResponse).catch((err) => sendResponse({ ok: false, error: err.message || 'X page read failed' }));
         return true;
       }
-      if (msg.type === 'xguru:glm-generate') {
-        callGlm(msg.prompt)
+      if (msg.type === 'xguru:glm-generate' || msg.type === 'xgs:grok') {
+        const generate = msg.type === 'xgs:grok' ? callGrok : callGlm;
+        generate(msg.prompt)
           .then(text => sendResponse({ ok: true, text }))
           .catch(err => sendResponse({ ok: false, error: err.message }));
         return true;
       }
       if (msg.type === 'xguru:byok-generate') {
-        callOpenAiCompat(msg.payload)
+        callSavedCustom(msg.payload)
           .then((text) => sendResponse({ ok: true, text }))
           .catch((err) => sendResponse({ ok: false, error: (err && err.message) || 'API 调用失败' }));
         return true;

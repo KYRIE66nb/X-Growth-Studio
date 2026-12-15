@@ -26,19 +26,22 @@ function article(id, opts = {}) {
   });
   const text = element(opts.text ?? 'Good morning!', {lang: 'en', hidden: opts.hidden});
   const labels = opts.label ? [element(opts.label)] : [];
+  const metrics = {
+    '[data-testid="like"], [data-testid="unlike"]': [element('1.2K', {'aria-label':'1,218 Likes. Like'})],
+    '[data-testid="retweet"], [data-testid="unretweet"]': [element('2.3万')],
+    '[data-testid="reply"]': [element('7')],
+    'a[href*="/analytics"]': [element('10.5K')],
+  };
   const post = element('', {}, {
     '[data-testid="User-Name"]': [head],
     '[data-testid="tweetText"]': [text],
     'time[datetime]': [time],
     'span': labels,
     '[data-testid="socialContext"]': opts.repost ? [element('Someone reposted')] : [],
-    '[data-testid="like"], [data-testid="unlike"]': [element('1.2K', {'aria-label':'1,218 Likes. Like'})],
-    '[data-testid="retweet"], [data-testid="unretweet"]': [element('2.3万')],
-    '[data-testid="reply"]': [element('7')],
-    'a[href*="/analytics"]': [element('10.5K')],
+    ...metrics,
   });
   post.parentElement = element();
-  for (const el of [head, text, time, ...labels]) {
+  for (const el of [head, text, time, ...labels, ...Object.values(metrics).flat()]) {
     el.closest = sel => sel === 'article' ? post :
       (el === time && sel === 'a[href]') ? anchor : null;
   }
@@ -148,4 +151,26 @@ test('author and timestamp must agree; explicit protected and promoted markers o
   ad.closest = selector => selector==='[data-testid="placementTracking"]' ? element() : null;
   const locked = article('3',{locked:true});
   assert.deepEqual(reader.extractDiscoveryPosts(page([mismatch,ad,locked])),[]);
+});
+
+test('quoted analytics links and hidden actions cannot supply another card’s metrics',()=>{
+  const post = article('51');
+  const quoted = element('2M');
+  quoted.closest = sel => sel === 'article' ? post : sel.includes('quoteTweet') ? element() : null;
+  post.querySelectorAll('a[href*="/analytics"]').unshift(quoted);
+  post.querySelector('[data-testid="reply"]').checkVisibility = () => false;
+  const [result] = reader.extractDiscoveryPosts(page([post]));
+  assert.equal(result.views,10500);
+  assert.equal(result.replies,0);
+});
+test('search waits for the account and stops on a different account',()=>{
+  const f=fixture();
+  f.win.document=page([article('1')]);
+  f.win.XP={insights:{account:()=>''}};
+  const req={query:'topic',owner:'demo'};
+  assert.equal(f.poll(req).ready,false);
+  f.win.XP.insights.account=()=>'Other';
+  assert.equal(f.poll(req).ok,false);
+  f.win.XP.insights.account=()=>'Demo';
+  assert.equal(f.poll(req).posts.length,1);
 });

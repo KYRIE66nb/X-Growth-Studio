@@ -1,4 +1,4 @@
-/* One-shot scheduled drafts. A persisted running claim is never retried. */
+/* One-shot scheduled drafts and explicitly opted-in posts. A persisted running claim is never retried. */
 (function (root) {
   'use strict';
 
@@ -7,8 +7,8 @@
   const MAX_LATENESS_MS = 15 * 60000;
   const MAX_HISTORY = 100;
   const MAX_PENDING = 100;
-  const STATUSES = ['scheduled', 'running', 'ready', 'failed', 'cancelled', 'missed'];
-  const PROVIDERS = ['glm', 'openai-compatible'];
+  const STATUSES = ['scheduled', 'running', 'ready', 'sent', 'failed', 'cancelled', 'missed'];
+  const PROVIDERS = ['x-grok', 'glm', 'openai-compatible'];
   const installations = new WeakMap();
 
   function normalizeOwner(value) {
@@ -44,6 +44,8 @@
     if (!PROVIDERS.includes(providerId)) throw new Error('Invalid scheduled draft AI provider');
     if (model.length > 200) throw new Error('Scheduled draft model is too long');
     const request = { owner: normalizeOwner(msg.owner), topic, when: msg.when, providerId, model, baseUrl: normalizeBaseUrl(msg.baseUrl) };
+    // Missing approval on earlier versions always means draft only.
+    if (msg.autoPublish === true) request.autoPublish = true;
     if (Object.hasOwn(msg, 'approvedText')) {
       const text = msg.approvedText;
       if (typeof text !== 'string' || !text.trim() || Array.from(text).length > 280) {
@@ -76,6 +78,7 @@
         if (!item || !STATUSES.includes(item.status)) continue;
         const job = Object.assign({ id: normalizeId(item.id) }, normalizeRequest(item), { status: item.status });
         if (item.error) job.error = errorText(item.error, 'Scheduled draft failed');
+        if (job.status === 'sent' && validDraft(item.draftText)) job.draftText = item.draftText;
         if (job.status === 'ready') {
           if (!validDraft(item.draftText)) {
             job.status = 'failed';
@@ -146,13 +149,13 @@
 
     function messageTab(tabId, message, timeoutMs) {
       return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('Draft generation timed out')), timeoutMs);
+        const timer = setTimeout(() => reject(new Error('Task timed out')), timeoutMs);
         Promise.resolve().then(() => chromeApi.tabs.sendMessage(tabId, message, { frameId: 0 }))
           .then(resolve, reject).finally(() => clearTimeout(timer));
       });
     }
 
-    async function readyTab(owner) {
+    async function readyTab(owner, autoPublish) {
       const found = await chromeApi.tabs.query({ url: ['https://x.com/*', 'https://twitter.com/*'] });
       const candidates = (found || []).filter((tab) => tab && tab.id !== undefined && isXTab(tab))
         .sort((a, b) => Number(!!b.active) - Number(!!a.active));
@@ -161,7 +164,7 @@
       while (Date.now() < deadline) {
         for (const tab of candidates) {
           try {
-            const response = await messageTab(tab.id, { type: 'xguru:schedule-ready', owner }, Math.max(1, Math.min(probeTimeoutMs, deadline - Date.now())));
+            const response = await messageTab(tab.id, { type: 'xguru:schedule-ready', owner, autoPublish }, Math.max(1, Math.min(probeTimeoutMs, deadline - Date.now())));
             if (response && response.ok === true) return tab.id;
           } catch (e) { /* X content scripts may still be loading. Probes never generate drafts. */ }
           if (Date.now() >= deadline) break;
@@ -192,7 +195,7 @@
         if (!pending) return null;
         if (pending.when > now()) { await arm(pending); return null; }
         if (now() - pending.when > MAX_LATENESS_MS) {
-          await save(replace(id, { status: 'missed', error: 'Scheduled draft was more than 15 minutes late and was skipped' }));
+          await save(replace(id, { status: 'missed', error: 'Scheduled task was more than 15 minutes late and was skipped' }));
           await clearAlarm(id);
           return null;
         }
@@ -204,7 +207,7 @@
       if (!job) return;
       let result;
       try {
-        const tabId = await readyTab(job.owner);
+        const tabId = await readyTab(job.owner, job.autoPublish === true);
         const stillClaimed = await exclusive(async () => {
           await load();
           return jobs.some((entry) => entry.id === id && entry.status === 'running');
@@ -212,16 +215,18 @@
         // Resetting extension data revokes even an attempt waiting for the X page to become ready.
         if (!stillClaimed) return;
         if (now() - job.when > MAX_LATENESS_MS) {
-          result = { status: 'missed', error: 'Scheduled draft was more than 15 minutes late and was skipped' };
+          result = { status: 'missed', error: 'Scheduled task was more than 15 minutes late and was skipped' };
         } else {
           // Never fall back to another tab or retry this message: the provider may already have billed the first call.
           const response = await messageTab(tabId, { type: 'xguru:schedule-run', job }, runTimeoutMs);
           if (!response || response.ok !== true) throw new Error(errorText(response && response.error, 'Draft generation failed'));
           if (!validDraft(response.draftText)) throw new Error('Draft is empty or too long');
-          result = { status: 'ready', draftText: response.draftText };
+          if (job.autoPublish && response.published !== true) throw new Error('Publication was not confirmed');
+          result = { status: job.autoPublish ? 'sent' : 'ready', draftText: response.draftText };
         }
       } catch (error) {
-        result = { status: 'failed', error: errorText(error, 'Scheduled draft failed') };
+        const note = job.autoPublish ? '请在 X 核对结果，未重试。Check X before trying again. ' : '';
+        result = { status: 'failed', error: note + errorText(error, 'Scheduled task failed') };
       }
       await finish(id, result);
     }
@@ -240,8 +245,8 @@
         await load();
         if (!recovered) {
           await save(jobs.map((job) => {
-            if (job.status === 'running') return Object.assign({}, job, { status: 'failed', error: 'Schedule interrupted. Review the task and schedule it again.' });
-            if (job.status === 'scheduled' && now() - job.when > MAX_LATENESS_MS) return Object.assign({}, job, { status: 'missed', error: 'Scheduled draft was more than 15 minutes late and was skipped' });
+            if (job.status === 'running') return Object.assign({}, job, { status: 'failed', error: job.autoPublish ? '任务中断，未重试，请先到 X 核对。Schedule interrupted. Check X before trying again.' : 'Schedule interrupted. Review the task and schedule it again.' });
+            if (job.status === 'scheduled' && now() - job.when > MAX_LATENESS_MS) return Object.assign({}, job, { status: 'missed', error: 'Scheduled task was more than 15 minutes late and was skipped' });
             return job;
           }));
           recovered = true;
@@ -281,9 +286,10 @@
           if (!msg || msg.type !== 'xguru:schedule') throw new Error('Invalid scheduling message');
           if (msg.action === 'list') return { ok: true, jobs: list(owner) };
           if (msg.action === 'add') {
+            if (msg.autoPublish !== undefined && typeof msg.autoPublish !== 'boolean') throw new Error('Invalid publication flag');
             const request = normalizeRequest(msg);
             const suppliedId = msg.id ? normalizeId(msg.id) : '';
-            const same = (job) => sameOwner(job.owner, request.owner) && ['topic', 'when', 'providerId', 'model', 'baseUrl', 'approvedText'].every((key) => job[key] === request[key]);
+            const same = (job) => sameOwner(job.owner, request.owner) && ['topic', 'when', 'providerId', 'model', 'baseUrl', 'approvedText', 'autoPublish'].every((key) => job[key] === request[key]);
             const existing = suppliedId ? jobs.find((job) => job.id === suppliedId) : jobs.find((job) => job.status === 'scheduled' && same(job));
             if (existing) {
               if (!same(existing)) throw new Error('Schedule ID is already in use');

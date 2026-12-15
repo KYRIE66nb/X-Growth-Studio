@@ -1,8 +1,13 @@
-/* GLM and user-configured model providers. */
+/*
+ * 公共 AI 大脑（Shared AI Brain）：
+ * 统一封装「X Grok / 智谱 GLM / 自定义 OpenAI 兼容 API」调度与错误归一化，
+ * 供小精灵写稿、爆款拆解、公式解读、风格卡提炼与评论区巡检共同调用，支持注册扩展更多引擎。
+ */
 (function (root) {
   'use strict';
 
   const BUILTIN_PROVIDERS = [
+    { id: 'x-grok', zh: 'X Grok', en: 'X Grok', kind: 'byok' },
     { id: 'glm', zh: '智谱 GLM', en: 'GLM', kind: 'byok' },
     { id: 'openai-compatible', zh: '自定义 API', en: 'Custom API', kind: 'byok' },
   ];
@@ -34,13 +39,14 @@
     const raw = settings && typeof settings.aiProvider === 'string' ? settings.aiProvider.trim() : '';
     const map = registry || defaultRegistry;
     if (raw && map.has(raw)) return raw;
-    if (raw === 'openai-compatible') return raw;
+    if (raw === 'openai-compatible' || raw === 'x-grok') return raw;
     return 'glm';
   }
 
   function isProviderReady(settings) {
     const id = resolveProviderId(settings);
-    if (id === 'openai-compatible') return Boolean(settings && settings.aiBaseUrl && String(settings.aiBaseUrl).trim());
+    if (id === 'x-grok') return !!settings?.xaiModel?.trim();
+    if (id === 'openai-compatible') return !!(settings?.aiBaseUrl?.trim() && settings?.aiModel?.trim());
     return true;
   }
 
@@ -60,15 +66,14 @@
     }
 
     async function runOpenAiCompat(prompt, settings, opts) {
-      if (typeof t.loadAiKey !== 'function' || typeof t.sendRuntimeMessage !== 'function') {
+      if (typeof t.sendRuntimeMessage !== 'function') {
         return { ok: false, provider: 'openai-compatible', error: L('当前环境不支持自定义 API', 'Custom API storage unavailable') };
       }
       try {
-        const apiKey = await t.loadAiKey();
         const s = settings || {};
         const res = await t.sendRuntimeMessage({
           type: 'xguru:byok-generate',
-          payload: { baseUrl: s.aiBaseUrl || '', model: s.aiModel || '', apiKey, prompt, threadDraft: !!opts.threadDraft },
+          payload: { baseUrl: s.aiBaseUrl || '', model: s.aiModel || '', prompt, threadDraft: !!opts.threadDraft },
         });
         if (!res || !res.ok) {
           return {
@@ -84,6 +89,21 @@
       }
     }
 
+    async function runGrok(prompt, opts) {
+      if (typeof t.callGrok !== 'function') {
+        return { ok: false, provider: 'x-grok', error: L('当前页面无法访问 X Grok', 'X Grok client unavailable') };
+      }
+      try {
+        const res = await t.callGrok(prompt, opts || {});
+        if (!res || !res.ok) {
+          return Object.assign({ provider: 'x-grok' }, res || { ok: false, error: L('Grok 调用失败', 'Grok request failed') });
+        }
+        return Object.assign({ provider: 'x-grok' }, res, { text: String(res.text || '') });
+      } catch (e) {
+        return { ok: false, provider: 'x-grok', error: (e && e.message) || L('Grok 调用失败', 'Grok request failed') };
+      }
+    }
+
     registerLocalProvider('glm', {
       async generate(prompt) {
         try {
@@ -93,6 +113,7 @@
         }
       },
     });
+    registerLocalProvider('x-grok', { generate: (prompt, _s, opts) => runGrok(prompt, opts) });
     registerLocalProvider('openai-compatible', { generate: (prompt, s, opts) => runOpenAiCompat(prompt, s, opts) });
 
     async function generate(prompt, opts) {
@@ -101,7 +122,7 @@
       const providerId = o.providerId && localRegistry.has(o.providerId)
         ? o.providerId
         : resolveProviderId(settings, localRegistry);
-      const adapter = localRegistry.get(providerId) || localRegistry.get('glm');
+      const adapter = localRegistry.get(providerId) || localRegistry.get('x-grok');
       if (!adapter || typeof adapter.generate !== 'function') {
         return { ok: false, provider: providerId, error: L('未配置可用的 AI 引擎', 'No AI provider configured') };
       }

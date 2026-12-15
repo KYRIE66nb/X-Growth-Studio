@@ -12,7 +12,14 @@
   <main>
     <header><img src="../../icons/icon48.png" alt="" width="36" height="36"><strong>X Growth Studio</strong></header>
     <label>界面语言 · Language <select id="language"><option value="auto">跟随网页 · Auto</option><option value="zh">简体中文</option><option value="en">English</option></select></label>
-    <label>默认模型 · Model <select id="provider"><option value="glm">智谱 GLM</option><option value="openai-compatible">自定义 API · Custom</option></select></label>
+    <label>默认模型 · Model <select id="provider"><option value="glm">智谱 GLM</option><option value="x-grok">Grok · xAI API</option><option value="openai-compatible">自定义 API · Custom</option></select></label>
+    <div id="xai" hidden>
+      <label>Grok 模型名 · Model ID <input id="xai-model" type="text" maxlength="128" autocomplete="off" placeholder="填写你的 xAI 模型 ID"></label>
+      <label>xAI API Key <input id="xai-key" type="password" autocomplete="off" placeholder="首次填写，留空保留已存密钥"></label>
+      <label><input type="checkbox" id="xai-forget"> 清除 xAI 模型名和密钥 · Clear xAI configuration</label>
+      <p>密钥保存在本机，仅用于 api.x.ai。使用官方 API 可能产生费用。保存后请在下方授权访问。</p>
+      <p>Your key stays in local extension storage and is used only for api.x.ai. API charges may apply. Save, then allow access below.</p>
+    </div>
     <div id="custom" hidden>
       <label>Base URL <input id="api-base" type="url" placeholder="https://api.example.com/v1"></label>
       <label>模型名 · Model ID <input id="api-model" type="text"></label>

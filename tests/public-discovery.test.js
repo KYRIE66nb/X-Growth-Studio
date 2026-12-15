@@ -18,7 +18,7 @@ function element() {
     remove() {}, select() { this.selected = true; }, focus() {},
   };
 }
-function setup({hot, customReady, denyClipboard} = {}) {
+function setup({hot, customReady, denyClipboard, send, grokReady, defaultProvider, warning, current = () => true} = {}) {
   const shadow = element();
   const document = {
     createElement: () => ({ ...element(), attachShadow: () => shadow }),
@@ -33,7 +33,7 @@ function setup({hot, customReady, denyClipboard} = {}) {
     opts.check();
     await opts.generate('Example');
     calls.push(mode);
-    return {rows: [rows[0], rows[0], ...rows.slice(1)]};
+    return {rows: [rows[0], rows[0], ...rows.slice(1)], warning};
   };
   const XP = {
     view: {L: (zh, en) => en, esc: String},
@@ -43,22 +43,22 @@ function setup({hot, customReady, denyClipboard} = {}) {
     },
   };
   vm.runInNewContext(fs.readFileSync(require.resolve('../src/content/discovery.js'), 'utf8'), {
-    window: {XP}, document, chrome: {runtime: {id: 'test'}},
+    window: {XP}, document, setTimeout:fn=>fn(), chrome: {runtime: {id: 'test'}},
     navigator: {clipboard: {writeText: async text => {
       if (denyClipboard) throw new Error('Unavailable');
       copies.push(text);
     }}},
   });
-  XP.openDiscovery({owner: 'Demo', hot, customReady, isCurrent: () => true,
+  XP.openDiscovery({owner: 'Demo', hot, customReady, grokReady, defaultProvider, isCurrent: current,
     generate: async (_, opts) => { calls.push(opts.providerId); return {ok:true}; },
-    send: () => assert.fail('Opening and editing drafts must not publish'),
+    send,
   });
   return {shadow, calls, copies, submit: () => shadow.querySelector('form').onsubmit({preventDefault(){}})};
 }
 test('Popular posts open with GLM and support individual edits, copy and source links', async () => {
   const {calls, copies, shadow, submit} = setup({hot: true});
   assert.deepEqual(calls, []);
-  assert.doesNotMatch(shadow.innerHTML, /Grok|auto-comment|id="publish"/i);
+  assert.match(shadow.innerHTML, /x-grok/);
   await submit();
   assert.deepEqual(calls, ['glm', 'popular']);
   const cards = shadow.querySelector('#results').children;
@@ -91,4 +91,99 @@ test('Similar posts require a configured custom API and allow manual copy on den
   custom.onchange();
   await disabled.submit();
   assert.deepEqual(disabled.calls, []);
+});
+
+function confirmRun(shadow) {
+  const ack = shadow.querySelector('#consent');
+  ack.checked = true;
+  ack.onchange();
+  return shadow.querySelector('#confirm').onclick();
+}
+test('A preview and cancelled auto run never send. Each confirmed run stops at 30 unique posts', async () => {
+  const sent = [];
+  const {shadow, submit} = setup({hot:true,send: async (post, text, canSend) => {
+    assert.ok(canSend());
+    sent.push(post.id);
+    return {ok:true};
+  }});
+  await submit();
+  const auto = shadow.querySelector('#auto');
+  auto.onclick();
+  await shadow.querySelector('#confirm').onclick();
+  shadow.querySelector('#cancel').onclick();
+  assert.deepEqual(sent, []);
+  auto.onclick();
+  await confirmRun(shadow);
+  assert.equal(sent.length, 30);
+  assert.equal(new Set(sent).size, 30);
+  await confirmRun(shadow);
+  assert.equal(sent.length, 30);
+  assert.equal(shadow.querySelector('#publish').disabled, true);
+});
+test('Batch confirmation uses only selected edits and stops on request', async () => {
+  const sent = [];
+  const {shadow, submit} = setup({send: async (post, text, canSend) => {
+    sent.push([post.id, text]);
+    shadow.querySelector('#stop').onclick();
+    assert.equal(canSend(),false);
+    return {ok:true};
+  }});
+  await submit();
+  const rows = shadow.querySelector('#results').children;
+  assert.equal(shadow.querySelector('#publish').disabled,true);
+  for (const row of rows.slice(1,3)) {
+    const box = row.querySelector('input');
+    box.checked = true;
+    box.onchange();
+  }
+  rows[1].querySelector('textarea').value='Edited reply';
+  shadow.querySelector('#publish').onclick();
+  assert.deepEqual(sent, []);
+  await confirmRun(shadow);
+  assert.deepEqual(sent, [['11','Edited reply']]);
+  assert.equal(rows[1].querySelector('input').disabled,true);
+  assert.equal(rows[2].querySelector('input').disabled,false);
+});
+test('Auto runs halt on an error or partial discovery results', async () => {
+  for(const warning of ['partial','']) {
+    const sent = [];
+    const {shadow} = setup({hot:true, warning, send:async post => {
+      sent.push(post.id);
+      return {ok:false,error:'rate limited'};
+    }});
+    shadow.querySelector('#auto').onclick();
+    await confirmRun(shadow);
+    assert.deepEqual(sent,warning ? [] : ['10']);
+  }
+});
+test('Account switches between staging and confirmation invalidate a batch', async () => {
+  let same=true;
+  const sent = [];
+  const {shadow,submit} = setup({current:()=>same, send:async post=>{sent.push(post.id);return {ok:true}}});
+  await submit();
+  const box=shadow.querySelector('#results').children[0].querySelector('input');
+  box.checked=true;
+  box.onchange();
+  shadow.querySelector('#publish').onclick();
+  same=false;
+  await confirmRun(shadow);
+  assert.deepEqual(sent,[]);
+});
+test('Grok requires the configured provider before generation',async()=>{
+  for(const grokReady of [false,true]) {
+    const {shadow,calls,submit}=setup({grokReady, defaultProvider:'x-grok'});
+    const engine=shadow.querySelector('#engine');
+    assert.equal(engine.value,'x-grok');
+    await submit();
+    assert.deepEqual(calls,grokReady?['x-grok','similar']:[]);
+  }
+});
+test('Closing a pending discovery prevents a later auto-publish',async()=>{
+  const sent=[];
+  const {shadow}=setup({hot:true,send:async post=>{sent.push(post.id);return {ok:true}}});
+  shadow.querySelector('#auto').onclick();
+  const task=confirmRun(shadow);
+  shadow.querySelector('#close').onclick();
+  await task;
+  assert.deepEqual(sent,[]);
 });
