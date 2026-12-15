@@ -202,7 +202,7 @@
     const date = new Date(Date.now() + 10 * 60000);
     when.value = new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0,16);
     const labels = { scheduled:L('已计划','Scheduled'),running:L('执行中','Running'),sent:L('已发布','Published'),ready:L('待确认','Ready for review'),
-      failed:L('失败','Failed'),cancelled:L('已取消','Cancelled'),missed:L('已错过','Missed') };
+      failed:L('失败','Failed'),cancelled:L('已取消','Cancelled'),missed:L('已错过','Missed'),unknown:L('请到 X 核实','Check X') };
     function render(jobs) {
       const list = find('section');
       list.textContent = jobs.length ? '' : L('暂无任务','No drafts scheduled');

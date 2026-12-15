@@ -26,3 +26,6 @@ label{display:block;margin:14px 0;font-weight:600}
 select,:is(#custom,#xai) input:not([type=checkbox]){font:inherit;color:inherit;background:var(--surface);border:1px solid var(--line);border-radius:9px;padding:8px}
 :is(#custom,#xai) input:not([type=checkbox]){display:block;margin-top:4px;box-sizing:border-box;width:100%}
 #glm{margin-top:20px}
+
+#client, #callback { display:block; width:100%; margin-top:5px; box-sizing:border-box; background:transparent; color:inherit; border:1px solid var(--line); border-radius:9px; padding:10px; font:14px system-ui; }
+#disconnect { background:var(--line); color:inherit; }

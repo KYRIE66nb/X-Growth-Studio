@@ -56,8 +56,8 @@ b { font-weight: 700; }
   transition: background .15s ease, color .15s ease, transform .12s ease;
 }
 .tools .icon-btn:hover { background: var(--soft); color: var(--fg); }
-.hx-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 5px; padding: 9px 5px; flex-shrink: 0; }
-.hx-actions .chip-xs { padding: 4px 8px; height: auto; min-height: 26px; font-weight: 600; }
+.hx-actions { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 6px; padding: 9px 14px; flex-shrink: 0; }
+.hx-actions .chip-xs { justify-content:center; padding: 4px 6px; height: auto; min-height: 26px; font-weight: 600; }
 .hx-options { display: block; margin: 9px 0 0; color: var(--blue); font-size: 12px; }
 .hx-local { font-size: 11px; color: var(--mute); font-variant-numeric: tabular-nums; }
 .tools .share-btn { color: var(--blue); }

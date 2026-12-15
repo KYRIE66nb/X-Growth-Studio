@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "__MSG_extName__",
   "short_name": "__MSG_extShortName__",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "__MSG_extDescription__",
   "icons": {
     "16": "icons/icon16.png",
@@ -33,7 +33,9 @@
     "https://twitter.com/*",
     "https://open.bigmodel.cn/*"
   ],
+  "optional_permissions": ["identity"],
   "optional_host_permissions": [
+    "https://api.x.com/*",
     "https://*/*",
     "https://api.openai.com/*",
     "https://api.deepseek.com/*",
@@ -78,6 +80,7 @@
         "https://x.com/*",
         "https://twitter.com/*"
       ],
+      "exclude_matches": ["https://x.com/i/oauth2/*", "https://twitter.com/i/oauth2/*"],
       "js": [
         "src/core/tz.js",
         "src/core/parse.js",
@@ -97,6 +100,8 @@
         "src/content/discovery-reader.js",
         "src/content/discovery.js",
         "src/content/scheduled-posts.js",
+        "src/content/automation-inbox.js",
+        "src/content/automation.js",
         "src/content/insights.js",
         "src/content/composer.js",
         "src/content/bridge.js",

@@ -3,7 +3,7 @@
  * 工具栏优先切换当前 X 页的面板。旧页面未加载脚本时保留原页并另开首页。
  */
 if (typeof importScripts === 'function') {
-  importScripts('core/scheduler.js', 'core/workspace.js');
+  importScripts('core/x-publisher.js', 'core/automation-service.js', 'core/scheduler.js', 'core/workspace.js');
 }
 
 (function (root) {
@@ -329,7 +329,7 @@ if (typeof importScripts === 'function') {
   }
 
   if (typeof importScripts === 'function') {
-    root.XP.scheduler.install(chrome, { checkProvider: checkScheduleProvider });
+    root.XP.automationService.install(chrome, root.XP.xPublisher.create(chrome), checkScheduleProvider);
   }
 
   if (typeof chrome !== 'undefined' && chrome.action && chrome.action.onClicked) {

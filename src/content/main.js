@@ -773,6 +773,8 @@
     return Promise.resolve({ ok: false, error: V.L('AI 大脑模块未就绪', 'AI Brain unavailable') });
   }
 
+  window.XP.automation.watch(() => handle && activeOwner(handle) ? handle : null);
+
   function activeOwner(owner) {
     return !!owner && owner.toLowerCase() === acct?.handle?.toLowerCase() && owner.toLowerCase() === handle?.toLowerCase()
       && owner.toLowerCase() === detectHandle()?.toLowerCase();
@@ -794,11 +796,19 @@
       respond({ ok: !!host?.isConnected });
       return;
     }
+    if (msg?.type === 'xgs:automation-owner') {
+      const profile = document.querySelector('a[data-testid="AppTabBar_Profile_Link"]');
+      const id = /^\/(\w{1,15})\/?$/.exec(profile?.getAttribute('href'))?.[1];
+      const conflict = !!id && id.toLowerCase() !== msg.owner?.toLowerCase();
+      respond({ok: !!id && !conflict && activeOwner(msg.owner) && !isRateLimited(), conflict});
+      return;
+    }
     if (msg?.type === 'xguru:schedule-ready') {
       respond({ ok: !!settings && activeOwner(msg.owner) });
       return;
     }
     if (msg?.type !== 'xguru:schedule-run') return;
+    if (msg.job?.batchId) { respond({ok:false,error:'Use X API batch delivery'}); return; }
     const expected = msg.job;
     const revision = modelRevision;
     async function verifyClaim() {
@@ -4319,12 +4329,16 @@
         ui.copilot.open = false;
         ui.copilot.muteMenuOpen = false;
       }
-    } else if (['discover-posts', 'hot-posts', 'schedule-posts'].includes(act)) {
+    } else if (['discover-posts', 'hot-posts', 'schedule-posts', 'automation'].includes(act)) {
       const owner = handle;
       const revision = modelRevision;
       const { aiProvider, aiBaseUrl, aiModel } = settings;
       const isCurrent = () => revision === modelRevision && activeOwner(owner) && settings.aiProvider === aiProvider
         && settings.aiBaseUrl === aiBaseUrl && settings.aiModel === aiModel;
+      if (act === 'automation') {
+        window.XP.automation.open({owner, settings, current:isCurrent, generate:callAiProvider, dark:isDark()});
+        return;
+      }
       if (act === 'schedule-posts') {
         window.XP.scheduledPosts.open({ owner, settings, generate: callAiProvider, dark: isDark(), current: isCurrent });
         return;

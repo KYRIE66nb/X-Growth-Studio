@@ -524,7 +524,7 @@
     return `<div class="foot">
       <span class="sync-st st-${state}" title="${esc(ui.syncNote ? ui.syncNote + '\n' + detail : detail)}"><i></i><span>${esc(text)}</span></span>
       <span class="links">
-        <span class="hx-local">${L("开源版", "Open source")} · 1.1.1</span>
+        <span class="hx-local">${L("开源版", "Open source")} · 1.2.0</span>
         <a class="chip xgs-star" href="https://github.com/KYRIE66nb/X-Growth-Studio" target="_blank" rel="noopener noreferrer" title="${L('在 GitHub 上查看项目并点 Star', 'View and star the project on GitHub')}"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 1.8l3.1 6.4 7.1 1-5.1 5 1.2 7.1-6.3-3.4-6.3 3.4 1.2-7.1-5.1-5 7.1-1Z"/></svg>GitHub Star</a>
       </span>
     </div>`;
@@ -3169,6 +3169,7 @@
         <button type="button" class="chip-xs pri" data-act="hot-posts">${L('热门自动评论', 'Hot replies')}</button>
         <button type="button" class="chip-xs" data-act="discover-posts">${L('找 30 条同类帖', '30 similar posts')}</button>
         <button type="button" class="chip-xs" data-act="schedule-posts">${L('定时发帖', 'Schedule')}</button>
+        <button type="button" class="chip-xs pri" data-act="automation">${L('自动化中心', 'Automation')}</button>
       </div>` : ''}
       <div class="body-wrap">
         <div class="content">${body}${top}</div>

@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>X Growth Studio · X API</title>
+  <link rel="stylesheet" href="permissions.css">
+  <script defer src="publisher.js"></script>
+</head>
+<body><main>
+  <header><img src="../../icons/icon48.png" alt="" width="36" height="36"> X Growth Studio</header>
+  <h1>连接 X 官方发布接口 · Connect X API</h1>
+  <p id="owner"></p>
+  <p>仅批量自动发布需要连接。草稿和试运行不需要授权。请在 X 开发者后台配置支持读写的 OAuth 2.0 公共客户端，并登记以下回调地址。X API 可能产生费用。</p>
+  <p>For batch publishing only. Register this callback on a read-write OAuth 2.0 public client. X API fees may apply.</p>
+  <label>回调地址 · Callback URL <input id="callback" readonly></label>
+  <form>
+    <label>公共客户端 ID · Public Client ID <input id="client" required maxlength="256" autocomplete="off" placeholder="Client ID"></label>
+    <p>无需输入密码、Client Secret 或 Cookie。授权仅保留至浏览器关闭或扩展重新加载。连接不会创建新任务。</p>
+    <p>Enter only your public Client ID. Reconnect after restarting your browser or reloading the extension. Connecting does not create a schedule.</p>
+    <button type="submit">连接 X · Connect</button>
+    <button type="button" id="disconnect">断开本机授权 · Disconnect</button>
+  </form>
+  <p id="status" role="status"></p>
+</main></body></html>

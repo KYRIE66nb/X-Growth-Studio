@@ -7,7 +7,7 @@
   const MAX_LATENESS_MS = 15 * 60000;
   const MAX_HISTORY = 100;
   const MAX_PENDING = 100;
-  const STATUSES = ['scheduled', 'running', 'ready', 'sent', 'failed', 'cancelled', 'missed'];
+  const STATUSES = ['scheduled', 'running', 'ready', 'sent', 'failed', 'cancelled', 'missed', 'unknown'];
   const PROVIDERS = ['x-grok', 'glm', 'openai-compatible'];
   const installations = new WeakMap();
 
@@ -61,6 +61,47 @@
   function errorText(error, fallback) { return String((error && error.message) || error || fallback).slice(0, 500); }
   function alarmName(id) { return ALARM_PREFIX + id; }
 
+  const BATCH_GRACE_MS = 60000;
+  const MIN_GAP_MS = 120000;
+  const SKIPPED = { status: 'missed', error: '暂停或错过时段，未补发。Skipped while paused or outside the window.' };
+  const UNCERTAIN = { status: 'unknown', error: '任务中断，请到 X 核对，未重试。Interrupted. Check X before trying again.' };
+
+  function pauseKey(owner) { return 'xgs:pause:' + owner.toLowerCase(); }
+  function localHour(when) {
+    const d = new Date(when);
+    return d.toDateString() + '/' + d.getHours();
+  }
+  function expired(job, time) {
+    return time - job.when > BATCH_GRACE_MS || localHour(job.when) !== localHour(time);
+  }
+  function textKey(text) {
+    return String(text || '').normalize('NFKC').replace(/[\s\u200b-\u200d\ufeff]+/g, '').toLowerCase();
+  }
+  function validateBatchText(text) {
+    if (typeof text !== 'string' || text.length > 560 || !textKey(text) || text !== text.trim() ||
+        Array.from(text).reduce((n, c) => n + (c.codePointAt(0) <= 0x10ff ? 1 : 2), 0) > 280) {
+      throw new Error('请检查正文，最多 280 加权字符。Invalid approved post text.');
+    }
+  }
+  function matchesClaim(saved, expected) {
+    return ['id', 'owner', 'batchId', 'when', 'approvedText', 'autoPublish', 'attemptedAt']
+      .every(key => saved[key] === expected[key]);
+  }
+  function checkWindow(job, existing) {
+    const hour = localHour(job.when);
+    const key = textKey(job.approvedText);
+    for (const other of existing) {
+      if (!sameOwner(other.owner, job.owner) || ['cancelled', 'missed'].includes(other.status)) continue;
+      const delta = Math.abs(job.when - other.when);
+      if (hour === localHour(other.when) || delta < MIN_GAP_MS) {
+        throw new Error('时段已占用，每小时最多一条，间隔至少两分钟。Occupied hour or less than two minutes apart.');
+      }
+      if (key && delta < 86400000 && key === textKey(other.approvedText || other.draftText)) {
+        throw new Error('24 小时内正文重复。Duplicate post within 24 hours.');
+      }
+    }
+  }
+
   function prune(jobs) {
     const pending = jobs.filter(active);
     const history = jobs.filter((job) => !active(job)).sort((a, b) => b.when - a.when).slice(0, MAX_HISTORY);
@@ -77,6 +118,14 @@
       try {
         if (!item || !STATUSES.includes(item.status)) continue;
         const job = Object.assign({ id: normalizeId(item.id) }, normalizeRequest(item), { status: item.status });
+        if (Object.hasOwn(item, 'batchId')) {
+          job.batchId = normalizeId(item.batchId);
+          validateBatchText(job.approvedText);
+          job.autoPublish = item.autoPublish === true;
+          if (Number.isSafeInteger(item.attemptedAt)) job.attemptedAt = item.attemptedAt;
+          if (job.status === 'sent' && typeof item.postId === 'string' && /^[1-9]\d{0,24}$/.test(item.postId)) job.postId = item.postId;
+          if (job.status === 'sent' || job.status === 'ready') job.draftText = job.approvedText;
+        }
         if (item.error) job.error = errorText(item.error, 'Scheduled draft failed');
         if (job.status === 'sent' && validDraft(item.draftText)) job.draftText = item.draftText;
         if (job.status === 'ready') {
@@ -124,9 +173,9 @@
       jobs = readStored(saved && saved[STORAGE_KEY]);
     }
 
-    async function save(next) {
+    async function save(next, changes = {}) {
       const clean = prune(next);
-      await chromeApi.storage.local.set({ [STORAGE_KEY]: clean });
+      await chromeApi.storage.local.set({ ...changes, [STORAGE_KEY]: clean });
       jobs = clean;
     }
 
@@ -141,6 +190,92 @@
 
     async function arm(job) {
       await chromeApi.alarms.create(alarmName(job.id), { when: job.when });
+    }
+
+    async function pausedFor(owner) {
+      const key = pauseKey(owner);
+      return (await chromeApi.storage.local.get(key))[key] === true;
+    }
+
+    async function setPaused(owner, paused) {
+      // Revoke running claims in the same write. A quick resume cannot revive pending sends.
+      const dropped = [];
+      const next = jobs.map(job => {
+        if (!job.batchId || !sameOwner(owner, job.owner) || !active(job)) return job;
+        if (job.status === 'scheduled' && job.when > now()) return job;
+        dropped.push(job.id);
+        return { ...job, ...(job.status === 'running' ? UNCERTAIN : SKIPPED) };
+      });
+      await save(next, { [pauseKey(owner)]: paused });
+      await Promise.all(dropped.map(clearAlarm));
+    }
+
+    async function addBatch(msg, owner) {
+      if (msg.confirmed !== true || (msg.autoPublish !== undefined && typeof msg.autoPublish !== 'boolean')) {
+        throw new Error('请先确认本批次及发布模式。Confirm the batch and delivery mode.');
+      }
+      if (!Array.isArray(msg.items) || !msg.items.length || msg.items.length > 24 ||
+          jobs.filter(active).length + msg.items.length > MAX_PENDING) {
+        throw new Error('每批 1–24 条，待处理任务最多 100 条。Invalid batch size or too many pending tasks.');
+      }
+      if (msg.autoPublish && typeof opts.publishBatch !== 'function') throw new Error('尚未配置公开发布。Public delivery unavailable.');
+      const batchId = root.crypto?.randomUUID?.() || now() + '_' + Math.random().toString(36).slice(2);
+      const pending = [];
+      for (const item of msg.items) {
+        validateBatchText(item?.approvedText);
+        const request = normalizeRequest({
+          owner, topic: item.topic || item.approvedText, when: item.when, approvedText: item.approvedText,
+          providerId: msg.providerId, model: msg.model, baseUrl: msg.baseUrl
+        });
+        if (request.when <= now()) throw new Error('请选择未来时段。Choose a future time.');
+        checkWindow(request, jobs);
+        checkWindow(request, pending);
+        const id = batchId + '_' + pending.length;
+        if (jobs.some(job => job.id === id || job.batchId === batchId)) throw new Error('Duplicate batch ID');
+        pending.push({ ...request, id, batchId, autoPublish: msg.autoPublish === true, status: 'scheduled' });
+      }
+      // A single durable write grants permission to run all alarms; no partial batch can run.
+      try {
+        for (const job of pending) await arm(job);
+        await save(jobs.concat(pending));
+      } catch (error) {
+        await Promise.all(pending.map(job => clearAlarm(job.id)));
+        throw error;
+      }
+      return batchId;
+    }
+
+    async function publishBatch(job) {
+      async function verify() {
+        return exclusive(async () => {
+          await load();
+          return jobs.some(saved => saved.status === 'running' && matchesClaim(saved, job))
+            && !await pausedFor(job.owner) && now() >= job.when && !expired(job, now());
+        });
+      }
+      let result;
+      if (typeof opts.publishBatch !== 'function') {
+        result = { status: 'failed', error: '尚未配置公开发布。Public delivery unavailable.' };
+      } else if (!await verify()) {
+        result = SKIPPED;
+      } else {
+        try {
+          const response = await opts.publishBatch({ ...job }, verify);
+          if (response?.ok === true && response.published === true && response.draftText === job.approvedText &&
+              typeof response.postId === 'string' && /^[1-9]\d{0,24}$/.test(response.postId)) {
+            result = { status: 'sent', draftText: job.approvedText, postId: response.postId };
+          } else {
+            result = { status: response?.needsCheck === false && response.ok === false ? 'failed' : 'unknown',
+              error: errorText(response?.error, UNCERTAIN.error) };
+          }
+        } catch (error) {
+          result = { status: error?.needsCheck === false ? 'failed' : 'unknown', error: errorText(error, UNCERTAIN.error) };
+        }
+      }
+      await finish(job.id, result, job);
+      if (result.status === 'failed' && /\(429\)/.test(result.error)) {
+        await handleMessage({type:'xguru:schedule',action:'pause',owner:job.owner});
+      }
     }
 
     function replace(id, changes) {
@@ -181,10 +316,17 @@
       throw new Error(`Scheduled draft could not start; sign in to @${owner} on X and check the account`);
     }
 
-    async function finish(id, changes) {
+    async function finish(id, changes, claim) {
       await exclusive(async () => {
         await load();
-        if (jobs.some((job) => job.id === id && job.status === 'running')) await save(replace(id, changes));
+        const job = jobs.find(entry => entry.id === id);
+        if (!job || (claim && !matchesClaim(job, claim))) return;
+        // A pause may revoke a send after the server accepted it. Preserve a definitive receipt.
+        if (job.status === 'running' || (claim && job.status === 'unknown' && changes.status === 'sent')) {
+          const next = replace(id, changes);
+          if (job.status === 'unknown') delete next.find(entry => entry.id === id).error;
+          await save(next);
+        }
       });
     }
 
@@ -194,6 +336,25 @@
         const pending = jobs.find((entry) => entry.id === id && entry.status === 'scheduled');
         if (!pending) return null;
         if (pending.when > now()) { await arm(pending); return null; }
+        if (pending.batchId) {
+          const paused = await pausedFor(pending.owner);
+          const time = now();
+          const tooSoon = jobs.some(other => sameOwner(other.owner, pending.owner) &&
+            other.attemptedAt && time - other.attemptedAt < MIN_GAP_MS);
+          if (paused || expired(pending, time) || (pending.autoPublish && tooSoon)) {
+            await save(replace(id, SKIPPED));
+          } else if (!pending.autoPublish) {
+            // Reviewed drafts never open a tab, invoke AI, or reach a publishing adapter.
+            await save(replace(id, { status: 'ready', draftText: pending.approvedText }));
+          } else {
+            const claim = { status: 'running', attemptedAt: time };
+            await save(replace(id, claim));
+            await clearAlarm(id);
+            return { ...pending, ...claim };
+          }
+          await clearAlarm(id);
+          return null;
+        }
         if (now() - pending.when > MAX_LATENESS_MS) {
           await save(replace(id, { status: 'missed', error: 'Scheduled task was more than 15 minutes late and was skipped' }));
           await clearAlarm(id);
@@ -205,6 +366,7 @@
         return Object.assign({}, pending, { status: 'running' });
       });
       if (!job) return;
+      if (job.batchId) return publishBatch(job);
       let result;
       try {
         const tabId = await readyTab(job.owner, job.autoPublish === true);
@@ -240,11 +402,19 @@
       return task;
     }
 
-    function restore() {
+    function restore(browserRestart = false) {
       return exclusive(async () => {
         await load();
-        if (!recovered) {
+        if (!recovered || browserRestart) {
           await save(jobs.map((job) => {
+            if (job.batchId) {
+              if (job.status === 'running' && !recovered) return { ...job, ...UNCERTAIN };
+              if (job.status === 'scheduled' && job.when <= now() && (browserRestart || expired(job, now()))) {
+                return { ...job, ...SKIPPED };
+              }
+              return job;
+            }
+            if (recovered) return job;
             if (job.status === 'running') return Object.assign({}, job, { status: 'failed', error: job.autoPublish ? '任务中断，未重试，请先到 X 核对。Schedule interrupted. Check X before trying again.' : 'Schedule interrupted. Review the task and schedule it again.' });
             if (job.status === 'scheduled' && now() - job.when > MAX_LATENESS_MS) return Object.assign({}, job, { status: 'missed', error: 'Scheduled task was more than 15 minutes late and was skipped' });
             return job;
@@ -261,7 +431,8 @@
         }
         const due = [];
         for (const job of jobs.filter((entry) => entry.status === 'scheduled')) {
-          if (job.when <= now()) due.push(job.id);
+          // An alarm may itself have woken a cold MV3 worker. Only that event can claim a due batch.
+          if (job.when <= now()) { if (!job.batchId) due.push(job.id); }
           else await arm(job);
         }
         return due;
@@ -277,24 +448,42 @@
     }
 
     async function handleMessage(msg) {
-      let owner;
+      let owner, paused = false;
       try {
         owner = normalizeOwner(msg && msg.owner);
         await ensureReady();
         return await exclusive(async () => {
           await load();
           if (!msg || msg.type !== 'xguru:schedule') throw new Error('Invalid scheduling message');
-          if (msg.action === 'list') return { ok: true, jobs: list(owner) };
+          paused = await pausedFor(owner);
+          if (msg.action === 'pause' || msg.action === 'resume') {
+            const next = msg.action === 'pause';
+            if (next !== paused) await setPaused(owner, next);
+            return { ok: true, jobs: list(owner), paused: next };
+          }
+          if (msg.action === 'batch') {
+            if (paused) throw new Error('请先恢复自动化。Resume automation first.');
+            const batchId = await addBatch(msg, owner);
+            return { ok: true, jobs: list(owner), paused, batchId };
+          }
+          if (msg.action === 'list') {
+            const time = now();
+            const missed = job => job.batchId && sameOwner(job.owner, owner) && job.status === 'scheduled'
+              && job.when <= time && (expired(job, time) || paused);
+            if (jobs.some(missed)) await save(jobs.map(job => missed(job) ? { ...job, ...SKIPPED } : job));
+            return { ok: true, jobs: list(owner), paused };
+          }
           if (msg.action === 'add') {
             if (msg.autoPublish !== undefined && typeof msg.autoPublish !== 'boolean') throw new Error('Invalid publication flag');
             const request = normalizeRequest(msg);
             const suppliedId = msg.id ? normalizeId(msg.id) : '';
             const same = (job) => sameOwner(job.owner, request.owner) && ['topic', 'when', 'providerId', 'model', 'baseUrl', 'approvedText', 'autoPublish'].every((key) => job[key] === request[key]);
-            const existing = suppliedId ? jobs.find((job) => job.id === suppliedId) : jobs.find((job) => job.status === 'scheduled' && same(job));
+            const existing = suppliedId ? jobs.find((job) => job.id === suppliedId) : jobs.find((job) => !job.batchId && job.status === 'scheduled' && same(job));
             if (existing) {
-              if (!same(existing)) throw new Error('Schedule ID is already in use');
-              return { ok: true, jobs: list(owner) };
+              if (existing.batchId || !same(existing)) throw new Error('Schedule ID is already in use');
+              return { ok: true, jobs: list(owner), paused };
             }
+            checkWindow(request, jobs.filter(job => job.batchId));
             if (!request.approvedText && opts.checkProvider) await opts.checkProvider(request);
             if (request.when <= now()) throw new Error('Choose a future scheduled draft time');
             if (jobs.filter(active).length >= MAX_PENDING) throw new Error('Too many pending scheduled drafts');
@@ -314,10 +503,10 @@
             else if (job.status !== 'cancelled') throw new Error('Only pending scheduled drafts can be cancelled');
             await clearAlarm(id);
           } else throw new Error('Unknown scheduling action');
-          return { ok: true, jobs: list(owner) };
+          return { ok: true, jobs: list(owner), paused };
         });
       } catch (error) {
-        return { ok: false, jobs: owner ? list(owner) : [], error: errorText(error, 'Scheduling is unavailable') };
+        return { ok: false, paused, jobs: owner ? list(owner) : [], error: errorText(error, 'Scheduling is unavailable') };
       }
     }
 
@@ -341,7 +530,7 @@
     });
     chromeApi.alarms.onAlarm.addListener((alarm) => { scheduler.handleAlarm(alarm).catch(() => {}); });
     for (const event of [chromeApi.runtime.onStartup, chromeApi.runtime.onInstalled]) {
-      if (event && typeof event.addListener === 'function') event.addListener(() => { scheduler.restore().catch(() => {}); });
+      if (event && typeof event.addListener === 'function') event.addListener(() => { scheduler.restore(true).catch(() => {}); });
     }
     installations.set(chromeApi, scheduler);
     return scheduler;

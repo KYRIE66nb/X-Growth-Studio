@@ -428,7 +428,7 @@ test('install registers one set of MV3 listeners, handles asynchronous replies a
   assert.deepEqual(f.chrome.runtime.onMessage.emit({ type: 'other' }, {}, () => {}), [false]);
   const response = deferred();
   assert.deepEqual(f.chrome.runtime.onMessage.emit({ type: 'xguru:schedule', action: 'list', owner: 'Alice' }, {}, response.resolve), [true]);
-  assert.deepEqual(await response.promise, { ok: true, jobs: [] });
+  assert.deepEqual(await response.promise, { ok: true, jobs: [], paused: false });
   assert.equal(await f.scheduler.handleAlarm({ name: 'other' }), false);
   const context = vm.createContext({});
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../src/core/scheduler.js'), 'utf8'), context);
