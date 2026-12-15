@@ -3,7 +3,7 @@
  * 工具栏优先切换当前 X 页的面板。旧页面未加载脚本时保留原页并另开首页。
  */
 if (typeof importScripts === 'function') {
-  importScripts('core/x-publisher.js', 'core/automation-service.js', 'core/scheduler.js', 'core/workspace.js');
+  importScripts('core/x-publisher.js', 'core/reply-test.js', 'core/automation-service.js', 'core/scheduler.js', 'core/workspace.js');
 }
 
 (function (root) {

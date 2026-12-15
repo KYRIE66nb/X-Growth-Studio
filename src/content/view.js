@@ -524,7 +524,7 @@
     return `<div class="foot">
       <span class="sync-st st-${state}" title="${esc(ui.syncNote ? ui.syncNote + '\n' + detail : detail)}"><i></i><span>${esc(text)}</span></span>
       <span class="links">
-        <span class="hx-local">${L("开源版", "Open source")} · 1.2.0</span>
+        <span class="hx-local">${L("开源版", "Open source")} · 1.3.0</span>
         <a class="chip xgs-star" href="https://github.com/KYRIE66nb/X-Growth-Studio" target="_blank" rel="noopener noreferrer" title="${L('在 GitHub 上查看项目并点 Star', 'View and star the project on GitHub')}"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 1.8l3.1 6.4 7.1 1-5.1 5 1.2 7.1-6.3-3.4-6.3 3.4 1.2-7.1-5.1-5 7.1-1Z"/></svg>GitHub Star</a>
       </span>
     </div>`;

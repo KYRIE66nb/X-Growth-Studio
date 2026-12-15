@@ -109,6 +109,8 @@
     const select=tab=>{
       all('[data-tab]').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.tab===tab)));
       all('section').forEach(el=>el.hidden=el.id!==tab);
+      if(tab!=='lab')pauseLab();
+      all('header small,#refresh,#pause,.metrics,output').forEach(el=>el.hidden=tab==='lab');
       note('');
     };
     sh.innerHTML=`<style>
@@ -125,7 +127,7 @@
       button.link,a{color:var(--blue);text-decoration:none;border:none;padding:5px;background:none}
       header .line{margin-left:auto} .metrics>div{background:var(--soft);padding:9px 13px;flex:1;border-radius:11px}
       .metrics b{display:block;font-size:21px;font-variant-numeric:tabular-nums}.metrics small{white-space:nowrap}
-      nav{gap:20px;border-bottom:1px solid var(--line);margin:8px 0 16px} nav button{border:0;border-radius:0;padding:9px 2px;border-bottom:3px solid transparent;color:var(--muted)}
+      nav{flex-wrap:wrap;gap:20px;border-bottom:1px solid var(--line);margin:8px 0 16px} nav button{border:0;border-radius:0;padding:9px 2px;border-bottom:3px solid transparent;color:var(--muted)}
       nav button:hover{border-color:var(--line)}.grid{align-items:end;margin:12px 0}.grid label{flex:1;min-width:0;font-size:12px}.grid label:first-child{flex:1.8}
       label>input,label>select{display:block;width:100%;margin-top:4px}textarea{display:block;resize:vertical;margin:7px 0;line-height:1.5}
       .well{background:var(--soft);padding:12px 14px;border-radius:12px;margin:10px 0}.well .line{justify-content:space-between}
@@ -138,7 +140,7 @@
       <header><div><h2 id="auto-title">${L('自动化中心','Automation')}</h2><small>@${esc(owner)} · ${esc(Intl.DateTimeFormat().resolvedOptions().timeZone)}</small></div>
       <div class="line"><button id="refresh">${L('刷新','Refresh')}</button><button id="pause" disabled></button><button id="close" aria-label="${L('关闭','Close')}">✕</button></div></header>
       <div class="metrics"></div>
-      <nav><button data-tab="plan">${L('分时排期','Planner')}</button><button data-tab="tasks">${L('任务记录','Activity')}</button><button data-tab="queue">${L('新粉与评论','Inbox')}</button></nav>
+      <nav><button data-tab="plan">${L('分时排期','Planner')}</button><button data-tab="tasks">${L('任务记录','Activity')}</button><button data-tab="queue">${L('新粉与评论','Inbox')}</button><button data-tab="lab">${L('离线测试','Offline test')}</button><button id="interactions" class="link end">${L('官方互动 ↗','X interactions ↗')}</button></nav>
       <section id="plan">
         <div class="line"><b>${L('原创内容库','Original content')}</b><small>${L('每行一条正文或一个选题','One post or idea per line')}</small></div>
         <textarea id="source" rows="4" maxlength="24000" placeholder="${L('粘贴你自己的文案，或写下想展开的选题。','Paste your own posts or add your ideas.')}"></textarea>
@@ -158,7 +160,7 @@
         <div class="actions"><button id="save" class="primary"></button><button id="discard">${L('清空预览','Clear preview')}</button></div></div>
       </section>
       <section id="tasks" hidden><div class="well"><div class="line"><b id="next"></b><button class="link" id="manage"></button></div>
-      <p>${L('暂停只影响本账号的批量排期和通知巡检。已提交的请求无法撤回，错过的时段不补发。单条定时任务仍按原计划运行。','Pause affects batches and inbox scans for this account. Submitted requests cannot be recalled. Missed slots never catch up. Single schedules are separate.')}</p></div><div id="timeline"></div></section>
+      <p>${L('暂停影响当前账号的批量排期和通知巡检，受邀回复测试在下次检查时停止。已提交的请求无法撤回，错过的时段不补发。单条定时任务仍按原计划运行。','Pause affects batches and inbox scans. Reply tests stop on the next check. Submitted requests cannot be recalled. Missed slots never catch up. Single schedules are separate.')}</p></div><div id="timeline"></div></section>
       <section id="queue" hidden>
         <label class="line"><input id="watch" type="checkbox">${L('每分钟检查已打开的通知页','Check open notifications every minute')}</label>
         <p>${L('请保持通知页在顶部。第一次记录已有关注者，以后只收录新发现的关注提醒。仅处理明确回复本人的评论。','Keep Notifications open at the top. The first scan records existing followers. Later scans collect new follow notices and direct replies.')}</p>
@@ -170,9 +172,11 @@
         <small>${L('每批最多 5 条，调用模型，不自动发送','Up to five AI drafts. No auto-send.')}</small></div>
         <div id="comments"></div>
       </section>
+      <section id="lab" hidden></section>
       <output role="status"></output>
     </dialog>`;
     const dialog=find('dialog');
+    const pauseLab=root.XP.automationLab.mount(find('#lab'),{inbox,saveReply},L);
     const drafts=new Map();
     const tomorrow=new Date();
     tomorrow.setDate(tomorrow.getDate()+1);
@@ -339,7 +343,7 @@
     }
     async function handle(button){
       const d=button.dataset;
-      if(d.tab){select(d.tab);if(d.tab!=='plan') await refresh();return;}
+      if(d.tab){select(d.tab);if(d.tab==='tasks'||d.tab==='queue') await refresh();return;}
       if(d.drop!=null){rows.splice(Number(d.drop),1);review();return;}
       if(d.cancel){await schedule('cancel',{id:d.cancel});return refresh();}
       if(d.copy){await navigator.clipboard.writeText(jobs.find(j=>j.id===d.copy).approvedText);note(L('已复制','Copied'));return;}
@@ -349,7 +353,7 @@
       if(d.draft||button.id==='draftAll')return draftReplies(d.draft);
       switch(button.id){
         case 'refresh':await refresh();note(L('已刷新','Updated'));break;
-        case 'manage':case 'setup':await auth('setup');break;
+        case 'interactions':case 'manage':case 'setup':await auth('setup');break;
         case 'preview':await preview();break;
         case 'discard':rows=[];review();note('');break;
         case 'save':await commit();break;
@@ -382,7 +386,7 @@
       }
       if(busy)return;
       busy=true;note('');
-      const controls=all('button,input,select,textarea').filter(el=>!['pause','stop','stopReplies','close'].includes(el.id)&&!el.disabled);
+      const controls=all('button,input,select,textarea').filter(el=>!el.closest('#lab')&&!['pause','stop','stopReplies','close'].includes(el.id)&&!el.disabled);
       controls.forEach(el=>el.disabled=true);
       try{await handle(b);}catch(err){fail(err);}
       finally{busy=false;find('#stop').hidden=true;find('#stopReplies').hidden=true;controls.forEach(el=>el.disabled=false);delivery();}
@@ -411,7 +415,7 @@
       if(!current()||!root.chrome?.runtime?.id){dialog.close();return;}
       if(!busy&&!find('#tasks').hidden)refresh().catch(fail);
     },5000);
-    dialog.onclose=()=>{closed=stop=true;clearInterval(timer);host.remove();};
+    dialog.onclose=()=>{closed=stop=true;pauseLab();clearInterval(timer);host.remove();};
     document.body.append(host);dialog.showModal();select('plan');refresh().catch(fail);
   }
   const api={windows,problem,open,watch,scan,saveReply};

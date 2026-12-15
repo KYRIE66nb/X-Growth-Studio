@@ -5,21 +5,78 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>X Growth Studio · X API</title>
   <link rel="stylesheet" href="permissions.css">
+  <link rel="stylesheet" href="interactions.css">
   <script defer src="publisher.js"></script>
 </head>
 <body><main>
-  <header><img src="../../icons/icon48.png" alt="" width="36" height="36"> X Growth Studio</header>
-  <h1>连接 X 官方发布接口 · Connect X API</h1>
-  <p id="owner"></p>
-  <p>仅批量自动发布需要连接。草稿和试运行不需要授权。请在 X 开发者后台配置支持读写的 OAuth 2.0 公共客户端，并登记以下回调地址。X API 可能产生费用。</p>
-  <p>For batch publishing only. Register this callback on a read-write OAuth 2.0 public client. X API fees may apply.</p>
-  <label>回调地址 · Callback URL <input id="callback" readonly></label>
-  <form>
-    <label>公共客户端 ID · Public Client ID <input id="client" required maxlength="256" autocomplete="off" placeholder="Client ID"></label>
-    <p>无需输入密码、Client Secret 或 Cookie。授权仅保留至浏览器关闭或扩展重新加载。连接不会创建新任务。</p>
-    <p>Enter only your public Client ID. Reconnect after restarting your browser or reloading the extension. Connecting does not create a schedule.</p>
-    <button type="submit">连接 X · Connect</button>
-    <button type="button" id="disconnect">断开本机授权 · Disconnect</button>
-  </form>
-  <p id="status" role="status"></p>
-</main></body></html>
+  <header>
+    <img src="../../icons/icon48.png" alt="" width="36" height="36">
+    <strong>X Growth Studio</strong>
+    <span id="owner" dir="ltr"></span>
+  </header>
+  <h1 data-en="Connect to X and manage interactions">X 官方接口与互动</h1>
+  <p data-en="These actions use your real account and may incur X API charges. Keep X Home open with this account during tests. Drafts and offline tests need no connection.">这里的操作会使用真实账号，X API 可能收费。测试期间请用上方账号保持 X 首页打开。草稿和离线测试无需连接。</p>
+
+  <section aria-labelledby="connect-title">
+    <div class="row">
+      <h2 id="connect-title" data-en="Connect X API">连接 X API</h2>
+      <span id="connection" class="badge"></span>
+    </div>
+    <p data-en="Register this callback URL for a read-write OAuth 2.0 public client in the X developer portal. Reconnect after restarting your browser or reloading the extension.">在 X 开发者后台配置支持读写的 OAuth 2.0 公共客户端，并登记下方回调地址。重启浏览器或重新加载扩展后需要重新授权。</p>
+    <form id="connect-form">
+      <div class="fields">
+        <label><span data-en="Callback URL">回调地址</span><input id="callback" readonly dir="ltr"></label>
+        <label><span data-en="Public Client ID">公共客户端 ID</span><input id="client" required maxlength="256" autocomplete="off" placeholder="Client ID" dir="ltr"></label>
+      </div>
+      <label class="check"><input id="with-follows" type="checkbox" autocomplete="off">
+        <span data-en="Also request access to read followers and follow individual accounts (optional)">同时申请读取粉丝和逐人回关权限（可选）</span>
+      </label>
+      <p class="note" data-en="Enter only your public Client ID. Connecting does not create tasks or send replies.">仅输入公共 Client ID，无需密码、Client Secret 或 Cookie。连接本身不会创建任务或发送回复。</p>
+      <div class="actions">
+        <button id="connect" type="submit" disabled data-en="Connect X">连接 X</button>
+        <button type="button" id="disconnect" class="secondary" hidden data-en="Disconnect">断开本机授权</button>
+      </div>
+    </form>
+    <p id="status" role="status"></p>
+  </section>
+
+  <div class="columns">
+    <section aria-labelledby="follow-title">
+      <h2 id="follow-title" data-en="Review followers">回关审核</h2>
+      <p data-en="Load up to 30 recent followers. Confirm each account before following it. Loading the list does not follow anyone.">读取最近 30 名粉丝，逐人核对后再确认回关。读取名单不会自动关注。</p>
+      <p id="follow-permission" class="note" data-en="Select the optional follow permission above and connect to X.">请勾选上方回关权限，再连接 X。</p>
+      <button id="load-followers" type="button" disabled data-en="Load recent followers">读取最近粉丝</button>
+      <p id="follow-status" role="status"></p>
+      <ul id="followers"></ul>
+    </section>
+    <section aria-labelledby="test-title">
+      <div class="row">
+        <h2 id="test-title" data-en="Opt-in reply test">受邀自动回复测试</h2>
+        <span class="badge" id="test-badge"></span>
+      </div>
+      <p data-en="For 30 minutes, check the latest 100 mentions every 2 minutes. Only listed testers who post one of these exact requests after the start receive one public reply each.">启用后运行 30 分钟，每 2 分钟检查最近 100 条提及。仅当名单中的测试者在启用后新发以下任一完整指令，才公开回复，每人最多一次。</p>
+      <div class="examples" dir="ltr">
+        <code id="request-zh"></code>
+        <code id="request-en"></code>
+      </div>
+      <p><span data-en="Opt out with ">退订指令为 </span><code id="stop-en" dir="ltr"></code> <span data-en="or">或</span> <code id="stop-zh" dir="ltr"></code><span data-en=". Each reply ends with ">。每条回复会自动附加</span><span id="suffix"></span></p>
+      <form id="test-form">
+        <label for="entries" data-en="Testers and individual replies">测试名单与专属回复</label>
+        <textarea id="entries" rows="4" required autocomplete="off" spellcheck="false" aria-describedby="entry-help" disabled></textarea>
+        <p id="entry-help" class="note" data-en="Up to 30 lines. Write @handle, a space and a unique 1–110 character reply. No links, additional @mentions or duplicate testers.">最多 30 人，每行写 @用户名、空格和专属手写回复。回复限 1–110 字，不能含 @ 或链接，账号和文案均不得重复。</p>
+        <label class="check"><input id="confirmed" type="checkbox" required autocomplete="off" disabled>
+          <span data-en="These testers agreed to participate. I authorize this account to publish the replies above when requested.">名单中的测试者均同意参加，我确认由此账号在收到指令后公开发送上述回复。</span>
+        </label>
+        <div class="actions">
+          <button id="start-replies" type="submit" disabled data-en="Start 30-minute test">启用 30 分钟</button>
+          <button id="stop-replies" class="stop" type="button" hidden data-en="Stop test">停止测试</button>
+          <button id="refresh-replies" class="secondary" type="button" disabled data-en="Refresh status">刷新状态</button>
+        </div>
+      </form>
+      <p id="reply-status" role="status"></p>
+      <p id="reply-summary" class="note"></p>
+      <ul id="results"></ul>
+    </section>
+  </div>
+</main></body>
+</html>

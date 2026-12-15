@@ -59,9 +59,9 @@ function fixture() {
 
 test('OAuth uses a fresh PKCE challenge, validates the owner, and exposes only status', async () => {
   const f = fixture();
-  assert.deepEqual(await f.pub.status(owner), { connected:false, redirectUri:redirect, expiresAt:0, refreshable:false });
+  assert.deepEqual(await f.pub.status(owner), { connected:false, canFollow:false, redirectUri:redirect, expiresAt:0, refreshable:false });
   assert.equal(f.callbacks.length, 0);
-  assert.deepEqual(await f.connect(), { connected:true, redirectUri:redirect, expiresAt:3601000, refreshable:true });
+  assert.deepEqual(await f.connect(), { connected:true, canFollow:false, redirectUri:redirect, expiresAt:3601000, refreshable:true });
   const { target, interactive } = f.callbacks[0];
   const params = target.searchParams;
   const exchange = f.requests[0].init;

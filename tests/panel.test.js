@@ -25,7 +25,7 @@ for (const lang of ['zh','en']) {
       assert.ok(html.includes(lang==='zh'?'定时发帖':'Schedule'));
       assert.ok(html.includes('href="https://github.com/KYRIE66nb/X-Growth-Studio" target="_blank" rel="noopener noreferrer"'));
       assert.equal((html.match(/GitHub Star/g)||[]).length,1);
-      assert.ok(html.includes(lang==='zh'?'开源版 · 1.2.0':'Open source · 1.2.0'));
+      assert.ok(html.includes(lang==='zh'?'开源版 · 1.3.0':'Open source · 1.3.0'));
       assert.ok(!html.includes('premium_sign_up'));
       if (tab==='me') {
         assert.ok(html.includes(lang==='zh'?'未知':'Unknown'));
