@@ -1,0 +1,100 @@
+(function (root) {
+  'use strict';
+
+  function getPermissionTarget(settings) {
+    if (!settings || settings.aiProvider !== 'openai-compatible') return null;
+    try {
+      const url = new URL(String(settings.aiBaseUrl || '').trim());
+      const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+      if (url.username || url.password || url.hostname.includes('*')) return null;
+      if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) return null;
+      return { origin: url.origin, pattern: `${url.origin}/*` };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function mount(document, chrome) {
+    const keyInput = document.getElementById('glm-key');
+    const keyStatus = document.getElementById('glm-status');
+    document.getElementById('glm-save').addEventListener('click', async () => {
+      const key = keyInput.value.trim();
+      if (!key) {
+        keyStatus.textContent = '请输入智谱 API Key';
+        return;
+      }
+      try {
+        await chrome.storage.local.set({ xguruGlmKey: key });
+        keyInput.value = '';
+        keyStatus.textContent = '已保存在本机。可返回 X 重试，无需刷新。';
+      } catch (_) {
+        keyStatus.textContent = '保存失败，请重新打开扩展程序选项。';
+      }
+    });
+    const button = document.getElementById('grant');
+    const status = document.getElementById('status');
+    let target = null;
+    let revision = 0;
+    let requesting = false;
+    let zh = false;
+    const L = (cn, en) => zh ? cn : en;
+
+    async function refresh(message) {
+      const current = ++revision;
+      button.disabled = true;
+      target = null;
+      try {
+        const stored = await chrome.storage.local.get('settings');
+        if (current !== revision) return;
+        const settings = stored.settings || {};
+        zh = settings.lang === 'zh' || ((!settings.lang || settings.lang === 'auto') && /^zh/i.test(chrome.i18n.getUILanguage()));
+        document.documentElement.lang = zh ? 'zh-CN' : 'en';
+        document.getElementById('heading').textContent = L('自定义 API 访问权限', 'Custom API access');
+        document.getElementById('instructions').textContent = L('选择自定义 API 并保存设置后，在此确认访问权限。', 'Select Custom and save your settings above, then allow access here.');
+        document.getElementById('origin-label').textContent = L('已保存的 API 来源', 'Saved API origin');
+        document.getElementById('scope-note').textContent = L('权限适用于此 API 主机；Chrome 可能同时授权该主机的其他端口。', 'Permission applies to this API host. Chrome may grant access across its ports.');
+        button.textContent = L('允许访问 API', 'Allow API access');
+        const saved = getPermissionTarget(settings);
+        document.getElementById('origin').textContent = saved ? saved.origin : '—';
+        if (!saved) {
+          status.textContent = L('请选择自定义 API，并保存 HTTPS 地址或 HTTP 本机回环地址。', 'Select a custom API and save an HTTPS URL or an HTTP loopback URL.');
+          return;
+        }
+        const granted = await chrome.permissions.contains({ origins: [saved.pattern] });
+        if (current !== revision) return;
+        target = saved;
+        button.disabled = granted || requesting;
+        status.textContent = message || (granted
+          ? L('已允许访问。返回 X Growth Studio 即可生成草稿。', 'Access allowed. Return to X Growth Studio to generate drafts.')
+          : L('点击按钮，仅为上方已保存的 API 申请访问权限。', 'Click the button to request access to the saved API shown above.'));
+      } catch (_) {
+        if (current === revision) status.textContent = L('无法读取 API 权限，请重新打开此页面。', 'Could not read API permissions. Reopen this page to retry.');
+      }
+    }
+
+    button.addEventListener('click', async () => {
+      if (!target || requesting || button.disabled) return;
+      const saved = target;
+      requesting = true;
+      button.disabled = true;
+      try {
+        // Keep request directly inside the click gesture; storage was read before enabling the button.
+        const granted = await chrome.permissions.request({ origins: [saved.pattern] });
+        requesting = false;
+        await refresh(granted ? undefined : L('未授权。再次点击按钮可重试。', 'Access was not granted. Click the button to retry.'));
+      } catch (_) {
+        requesting = false;
+        await refresh(L('申请权限失败，请重试。', 'Permission request failed. Please retry.'));
+      }
+    });
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === 'local' && changes.settings) refresh();
+    });
+    chrome.permissions.onAdded.addListener(() => refresh());
+    chrome.permissions.onRemoved.addListener(() => refresh());
+    return refresh();
+  }
+
+  if (typeof module !== 'undefined' && module.exports) module.exports = { getPermissionTarget, mount };
+  else mount(root.document, root.chrome);
+})(typeof globalThis !== 'undefined' ? globalThis : this);
