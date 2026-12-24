@@ -764,6 +764,36 @@
         });
       }),
       callGrok: prompt => chrome.runtime.sendMessage({type:'xgs:grok', prompt}),
+      callGrokWeb: async (prompt, opts) => {
+        const owner = handle;
+        if (!activeOwner(owner)) return {ok:false, error:V.L('请检查 X 登录账号。','Check your X account.')};
+        // Check the live dialog or persisted running claim before showing a
+        // stalled private answer. Never interrupt a different active tab.
+        const renderId = (opts?.replyBatch || opts?.scheduledPost) && opts.check ? crypto.randomUUID() : null;
+        const canRender = (msg, sender, respond) => {
+          if (sender.id !== chrome.runtime.id || sender.tab || msg?.type !== 'xgs:grok-can-render' ||
+              msg.renderId !== renderId) return;
+          Promise.resolve().then(() => opts.check())
+            .then(() => {
+              if (!activeOwner(owner)) return respond({ok:false});
+              respond(document.visibilityState === 'visible' ? {ok:true} : {ok:false,retryable:true});
+            }, () => respond({ok:false}));
+          return true;
+        };
+        if (renderId) chrome.runtime.onMessage.addListener(canRender);
+        try {
+          const result = await chrome.runtime.sendMessage({
+            type:'xgs:grok-web', owner, prompt, timeoutMs:opts?.timeoutMs, trial:opts?.trial===true,
+            replyBatch:opts?.replyBatch===true, scheduledPost:opts?.scheduledPost===true, renderId
+          });
+          if (!activeOwner(owner)) return {ok:false, error:V.L('X 账号已改变，本次已停止。','X account changed. Stopped.')};
+          return result || {ok:false,error:V.L('未收到 Grok 回答，请刷新 X 页面。','No Grok reply. Refresh X.')};
+        } catch {
+          return {ok:false,error:V.L('Grok 页面连接中断，请刷新 X 后预览。','Grok page disconnected. Refresh X and preview.')};
+        } finally {
+          if (renderId && chrome.runtime?.id) chrome.runtime.onMessage.removeListener(canRender);
+        }
+      },
       L: (...args) => V.L(...args),
     })
     : null;
@@ -804,7 +834,8 @@
       return;
     }
     if (msg?.type === 'xguru:schedule-ready') {
-      respond({ ok: !!settings && activeOwner(msg.owner) });
+      // A private Grok page is temporary and must not own an alarm.
+      respond({ ok: location.pathname !== '/i/grok' && !!settings && activeOwner(msg.owner) });
       return;
     }
     if (msg?.type !== 'xguru:schedule-run') return;
@@ -974,7 +1005,7 @@
   let formulaDebounceTimer = 0;
 
   function isAiProviderAutoReady() {
-    return settings?.autoFormula === true && AB.isProviderReady(settings);
+    return settings?.aiProvider !== 'grok-web' && settings?.autoFormula === true && AB.isProviderReady(settings);
   }
 
   function scheduleTopFormulaCheck(delayMs) {
@@ -2912,7 +2943,7 @@
     if (!activeOwner(handle) || !settings || !RG) return;
     if (!HOME_PATH.test(location.pathname) && !NOTIFICATIONS_PATH.test(location.pathname)) return;
     if (document.visibilityState !== 'visible' || isRateLimited()) return;
-    if (settings.replyGuardAutoPeek === false) return;
+    if (settings.aiProvider === 'grok-web' || settings.replyGuardAutoPeek === false) return;
     if (ui.collapsed || ui.showSettings || ui.onboardModal || ui.celebrateModal || ui.exposureModal) return;
     if ((ui.copilot && ui.copilot.open) || ui.replyGuard.modalOpen || ui.replyGuard.peekOpen) return;
     const now = Date.now();
@@ -3686,7 +3717,7 @@
           const box = shadow.querySelector('[data-api-box]');
           if (box) box.classList.toggle('hidden', v !== 'openai-compatible');
           const grokBox = shadow.querySelector('[data-grok-quota-box]');
-          if (grokBox) grokBox.classList.toggle('hidden', v === 'glm' || v === 'openai-compatible');
+          if (grokBox) grokBox.classList.toggle('hidden', v !== 'x-grok');
           if (v === 'x-grok') ui.grokQuotaBusy = false;
         }
       }
@@ -4783,10 +4814,11 @@
   /* 其他标签页或本页写入存储后同步刷新 */
   chrome.storage.onChanged.addListener(async (changes, area) => {
     if (area !== 'local') return;
-    if (changes.settings || changes.xgsModelKey || changes.xgsXaiKey || changes.xguruGlmKey) {
+    const modelChanged = changes.xgsModelKey || changes.xgsXaiKey || changes.xguruGlmKey || changes.xgsGlmVerified;
+    if (changes.settings || modelChanged) {
       const next = changes.settings ? changes.settings.newValue || {} : settings;
       const keys = ['xaiModel', 'aiProvider', 'aiModel', 'aiBaseUrl', 'threadDrafts'];
-      if (changes.xgsModelKey || changes.xgsXaiKey || changes.xguruGlmKey || keys.some(k => settings && settings[k] !== next[k])) {
+      if (modelChanged || keys.some(k => settings && settings[k] !== next[k])) {
         modelRevision++;
         threadBatches.clear();
         scheduleTimelineScan();

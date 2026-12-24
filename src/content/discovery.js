@@ -36,7 +36,10 @@
       #confirm-box { max-height:56vh; overflow:auto }
       #confirm-box label,article label { margin:0; font-size:13px }
       #confirm-box footer { margin-top:12px }
-      #auto { margin-top:10px }
+      #auto,#trial-drafts,#retry-drafts { margin-top:10px }
+      #raw-panel { margin-top:10px }
+      #raw-panel summary { cursor:pointer }
+      #raw-answer { white-space:pre-wrap; overflow-wrap:anywhere; max-height:180px; overflow:auto; font:inherit }
       input[type=checkbox] { flex:none; accent-color:#0875c1 }
       article header strong { flex:1 }
       .scope { display:inline-block; color:var(--muted); font-size:12px; margin-top:6px }
@@ -59,8 +62,9 @@
         <small class="scope">${hot ? L('蓝 V 原创 · 不同作者 · 最多 30 条', 'Blue verified originals · distinct authors · up to 30') : L('蓝 V 原创 · 搜索后可编辑评论', 'Blue verified originals · editable reply drafts')}</small>
         <div class="choices"><label>${L('本次使用', 'Use for this search')}
           <select id="engine">
+            <option value="grok-web">${L('X Grok 网页', 'X Grok web')}</option>
             <option value="x-grok">Grok · xAI API</option>
-            <option value="glm">GLM-5.3-Flash</option>
+            <option value="glm">GLM</option>
             <option value="openai-compatible">${L('自定义 API', 'Custom API')}</option>
           </select>
         </label>
@@ -74,9 +78,13 @@
         <p id="hint"></p>
         <form><input aria-label="${L('参考帖链接', 'Reference post URL')}" type="url" ${hot ? 'hidden' : 'required autofocus'} placeholder="https://x.com/…/status/…">
         <button class="primary">${hot ? L('预览并起草（最多 30 条）', 'Preview & draft (up to 30)') : L('搜索并起草','Find & draft')}</button></form>
+        <button type="button" id="trial-drafts" hidden>${L('试写 5 条（仅预览）','Try 5 drafts (preview only)')}</button>
+        <button type="button" id="retry-drafts" hidden>${L('补写空白评论（仅预览）','Draft missing replies (preview only)')}</button>
         <button id="auto" type="button" hidden>${L('开始自动评论', 'Start auto-commenting')}</button>
         <output role="status" aria-live="polite"></output>
         <output id="notice" role="status"></output>
+        <details id="raw-panel" hidden><summary>${L('查看 Grok 原文（仅本次窗口）','Show Grok response (this dialog only)')}</summary><pre id="raw-answer"></pre></details>
+        <a id="warmup" hidden href="https://x.com/i/grok" target="_blank" rel="noopener noreferrer">${L('打开 Grok，发送一句话后回来重试', 'Open Grok, send a message and retry')}</a>
       </section>
       <div id="results"></div>
       <div id="batch" class="bar" hidden>
@@ -106,6 +114,16 @@
     const output = shadow.querySelector('output');
     const results = shadow.querySelector('#results');
     const notice = shadow.querySelector('#notice');
+    const trialButton = shadow.querySelector('#trial-drafts');
+    const retry = shadow.querySelector('#retry-drafts');
+    const warmup = shadow.querySelector('#warmup');
+    const rawPanel = shadow.querySelector('#raw-panel');
+    const rawAnswer = shadow.querySelector('#raw-answer');
+    function showRaw(text = '') {
+      rawAnswer.textContent = text;
+      rawPanel.hidden = !text;
+      rawPanel.open = false;
+    }
     const progress = text => { output.textContent = text; };
     function showError(error) {
       if (error.stopped) {
@@ -138,10 +156,11 @@
     let pending = null;
     let stopped = false;
     const isBlue = post => discovery.isBlue?.(post) === true;
-    const canDraft = () => engine.value === 'glm' ||
+    const canDraft = () => engine.value === 'grok-web' || engine.value === 'glm' ||
       (engine.value === 'openai-compatible' && !!customReady) ||
       (engine.value === 'x-grok' && grokReady === true);
     const eligible = row => !attempted.has(row.post.id) && isBlue(row.post) && !!row.field.value.trim();
+    const needsDraft = row => row.pending && !attempted.has(row.post.id) && isBlue(row.post) && !row.field.value.trim();
     const selected = () => rows.filter(row => row.box.checked && eligible(row)).slice(0, limit);
     function syncButtons() {
       const locked = active || !!pending;
@@ -149,6 +168,10 @@
       submit.disabled = locked || !canDraft();
       auto.hidden = !hot || !hasSender;
       auto.disabled = auto.hidden || submit.disabled;
+      trialButton.hidden = !hot || engine.value !== 'grok-web' || rows.length > 0;
+      trialButton.disabled = locked || trialButton.hidden;
+      retry.hidden = !hot || !rows.some(needsDraft);
+      retry.disabled = submit.disabled || retry.hidden;
       for (const row of rows) {
         row.field.disabled = locked;
         row.field.readOnly = attempted.has(row.post.id);
@@ -232,7 +255,7 @@
       progress(stopped ? L(`已停止，本次已发送 ${sent} 条。`,`Stopped after ${sent} replies.`) :
         L(`本次已发送 ${sent} 条评论。`,`Published ${sent} replies this run.`));
     }
-    function renderRow({ post, reply }, i) {
+    function renderRow({ post, reply, pending = false }, i) {
       const card = document.createElement('article');
       const url = 'https://x.com/' + post.authorHandle + '/status/' + post.id;
       card.innerHTML = `<header><strong>${i + 1} · @${esc(post.authorHandle)} <span class="verified">✓ ${L('蓝 V', 'Blue verified')}</span></strong>
@@ -246,7 +269,9 @@
       const box = card.querySelector('input');
       const status = card.querySelector('small');
       box.onchange = syncButtons;
+      box.checked = false;
       field.value = reply;
+      if (pending) field.placeholder = L('可手写，或选择可用模型后点“补写空白评论”', 'Write a reply, or choose a model and draft missing replies.');
       field.oninput = () => {
         button.disabled = !field.value.trim();
         status.textContent = '';
@@ -265,15 +290,26 @@
           status.textContent = L('已选中，请按 ⌘C 或 Ctrl+C 复制。', 'Selected. Press ⌘C or Ctrl+C to copy.');
         }
       };
-      rows.push({post, box, field, status});
+      rows.push({post, box, field, status, button, pending});
       results.append(card);
     }
-    async function runDiscovery(run = null) {
+    retry.onclick = () => {
+      if (!retry.disabled) return runDiscovery(null, { reuse: true });
+    };
+    trialButton.onclick = () => {
+      if (!trialButton.disabled) return runDiscovery(null, { trial: true });
+    };
+    async function runDiscovery(run = null, { reuse = false, trial = false } = {}) {
       if (active || pending || ((!run || run.automatic) && !canDraft())) return;
+      if ((trial || reuse) && (run || !hot)) return;
+      if (trial && (engine.value !== 'grok-web' || rows.length || reuse)) return;
       stopped = false;
       active = true;
       count.textContent = L('正在处理…','Working…');
-      const options = engine.value === 'openai-compatible'
+      const grokLines = engine.value === 'grok-web';
+      const options = grokLines
+        ? { providerId: 'grok-web', replyBatch: true, timeoutMs: 120000, check, trial }
+        : engine.value === 'openai-compatible'
         ? { providerId: 'openai-compatible', threadDraft: true }
         : { providerId: engine.value, timeoutMs: 55000 };
       syncButtons();
@@ -284,13 +320,27 @@
           return;
         }
         notice.textContent = '';
-        rows.length = 0;
-        results.replaceChildren();
+        warmup.hidden = true;
+        showRaw();
+        const cached = reuse ? rows.filter(needsDraft).map(row => row.post) : undefined;
+        if (!reuse) {
+          rows.length = 0;
+          results.replaceChildren();
+        }
+        const draftLimit = trial ? discovery.TRIAL_LIMIT : limit;
+        const callLimit = trial ? 1 : discovery.MAX_BATCHES + (hot ? 0 : 1);
+        let calls = 0;
         const discover = hot ? discovery.popular : discovery.discover;
-        const { rows: drafts, warning } = await discover({
-          link: input.value, region: region.value, owner, acct, graph, progress, check, L,
+        const { rows: drafts, warning, pending: missing = [] } = await discover({
+          link: input.value, region: region.value, owner, acct, graph, progress, check, L, cached, trial, grokLines, onUnparsed: showRaw,
+          existingReplies: reuse ? rows.map(row => row.field.value.trim()).filter(Boolean) : [],
           generate: async prompt => {
+            check();
+            if (++calls > callLimit) throw new Error(L('已到本轮模型调用上限', 'Model call limit reached for this run.'));
             const result = await generate(prompt, options);
+            check();
+            if (grokLines && !result?.ok && result?.partial) showRaw(result.partial);
+            if (grokLines && result?.needWarmup) warmup.hidden = false;
             if (options.threadDraft && !result?.ok && /\(405\)/.test(result?.error)) {
               return { ok: false, error: L(
                 '自定义 API 不接受此请求（405）。请核对 Base URL，插件会自动追加 /chat/completions。',
@@ -303,13 +353,45 @@
         check();
         const unique = new Set();
         const authors = new Set();
-        const verifiedRows = drafts.filter(({ post }) => {
+        const verifiedRows = [...drafts, ...missing.map(post => ({ post, reply: '', pending: true }))].filter(({ post }) => {
           const author = post.authorHandle.toLowerCase();
           if (!isBlue(post) || unique.has(post.id) || attempted.has(post.id) || authors.has(author)) return false;
           authors.add(author);
           unique.add(post.id);
           return true;
-        }).slice(0, limit);
+        }).slice(0, draftLimit);
+        if (reuse) {
+          const byId = new Map(verifiedRows.map(row => [row.post.id, row.reply]));
+          let filled = 0;
+          for (const row of rows) {
+            const text = byId.get(row.post.id);
+            if (!needsDraft(row) || !text) continue;
+            row.field.value = text;
+            row.pending = false;
+            row.box.checked = false;
+            row.button.disabled = false;
+            filled++;
+          }
+          progress(filled
+            ? L(`已补写 ${filled} 条，未发送。请检查后勾选。`, `Drafted ${filled} replies. Review and select them. Nothing sent.`)
+            : L('未补写出可用评论，未发送。', 'No new drafts were available. Nothing sent.'));
+          notice.textContent = warning || (rows.some(needsDraft)
+            ? L('有些候选帖未通过筛选，已留空。', 'Some candidates were filtered out and left blank.') : '');
+          return;
+        }
+        verifiedRows.forEach(renderRow);
+        if (trial) {
+          const drafted = verifiedRows.filter(row => !row.pending).length;
+          progress(drafted
+            ? L(`已试写 ${drafted} 条，未发送。草稿默认不勾选。`, `Previewed ${drafted} drafts. None selected or sent.`)
+            : missing.length ? L('试写失败，未发送。', 'Preview failed. Nothing sent.')
+            : calls ? L('没有通过筛选的草稿，未发送。', 'No drafts passed the filters. Nothing sent.')
+            : L('未找到符合条件的帖子，未调用 Grok。', 'No eligible posts found. Grok was not called.'));
+          notice.textContent = warning || '';
+          if (missing.length) notice.textContent += L(' 已保留候选帖，补写空白评论会再次调用模型，仅供预览。',
+            ' Candidates kept. Drafting missing replies uses the model again and only previews them.');
+          return;
+        }
         progress(hot
           ? L(`找到 ${verifiedRows.length} / 30 条蓝 V 热门帖`, `Found ${verifiedRows.length} / 30 blue verified popular posts`)
           : L(`找到 ${verifiedRows.length} / 30 条同类帖`, `Found ${verifiedRows.length} / 30 similar posts`));
@@ -317,10 +399,10 @@
           ? hot ? L('已放宽点赞要求，符合条件的草稿仍不足 30 条，可切换区域再试。', 'Fewer than 30 eligible drafts after lowering the likes threshold. Try another region.')
             : L('相关结果不足，可换一条参考帖。', 'Try a different reference for more matches.')
           : '');
-        verifiedRows.forEach(renderRow);
+        if (missing.length) notice.textContent += L(' 已保留候选帖，可手写或补写空白评论。', ' Candidates kept. Write manually or draft missing replies.');
         if (run?.automatic && rows.length) {
           syncButtons();
-          if (!warning) await sendRows(rows);
+          if (!warning && !missing.length) await sendRows(rows);
           else notice.textContent += L(' 自动评论已取消，请先检查草稿。',' Automatic run cancelled. Please review the drafts.');
         }
       } catch (e) {
@@ -340,29 +422,42 @@
       rows.length = 0;
       results.replaceChildren();
       notice.textContent = '';
+      showRaw();
+      warmup.hidden = true;
       progress(L('区域已切换，请重新检索', 'Region changed. Run a new search.'));
       syncButtons();
     };
     function providerName() {
+      if (engine.value === 'grok-web') return L('X Grok 网页', 'X Grok web');
       if (engine.value === 'x-grok') return 'Grok · xAI API';
       return engine.value === 'openai-compatible' ? L('自定义 API', 'your API') : L('智谱', 'Zhipu');
     }
     function updateEngine() {
       const provider = providerName();
+      warmup.hidden = true;
+      showRaw();
       const maxCalls = discovery.MAX_BATCHES + (hot ? 0 : 1);
       hint.textContent = hot
         ? L('先搜热门帖，候选不足时逐步降低点赞要求，最低不限点赞。', 'Searches prioritize popular posts, then relax the likes threshold as needed. ')
         : '';
       const source = hot ? L('候选帖', 'Candidate') : L('参考帖和候选帖', 'Reference and candidate');
-      hint.textContent += L(`${source}正文将发给${provider}，最多调用模型 ${maxCalls} 次，可能计费。`,
-        `${source} text goes to ${provider} for up to ${maxCalls} model calls. Charges may apply. `);
+      if (engine.value === 'grok-web') {
+        hint.textContent += L(`${source}正文将发给当前 X 账号的 Grok 网页，无需 API 密钥。请留在本页，Grok 标签页可能短暂显示后自动返回。`,
+          `${source} text goes to Grok on your X account. No API key required. Stay here. The Grok tab may appear briefly and return automatically. `);
+        hint.textContent += hot
+          ? L(`试写最多调用 Grok 1 次，常规起草最多 ${maxCalls} 次。`, `Try 5 uses Grok at most once. Regular runs use up to ${maxCalls} calls. `)
+          : L(`最多调用 Grok ${maxCalls} 次。`, `Up to ${maxCalls} Grok calls. `);
+      } else {
+        hint.textContent += L(`${source}正文将发给${provider}，最多调用模型 ${maxCalls} 次，可能计费。`,
+          `${source} text goes to ${provider} for up to ${maxCalls} model calls. Charges may apply. `);
+      }
       hint.textContent += L('预览不会发送。你可以编辑、复制草稿，或打开原帖自行回复。', 'Preview never posts. Edit and copy drafts or open the post to reply.');
       syncButtons();
       progress(canDraft() ? '' : engine.value === 'x-grok'
         ? L('请先在设置中配置自己的 xAI 官方 API。', 'Configure your own official xAI API in settings.')
         : L('请先在设置中保存自定义 API，并在扩展选项中授权。', 'Save a custom API in settings and grant access in extension options.'));
     }
-    engine.value = ['glm','x-grok','openai-compatible'].includes(defaultProvider)
+    engine.value = ['glm','grok-web','x-grok','openai-compatible'].includes(defaultProvider)
       ? defaultProvider : !defaultGlm && customReady ? 'openai-compatible' : 'glm';
     region.value = 'auto';
     engine.onchange = updateEngine;

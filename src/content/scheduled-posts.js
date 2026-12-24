@@ -53,9 +53,143 @@
     return {text,length};
   }
 
+  function requestedLength(topic, lang) {
+    const pattern=/(\d+)(?:\s*(?:[-–—~～至到]|to)\s*(\d+))?\s*(?:个\s*)?(英文单词|英语单词|英文词|单词|词(?!汇|语|典)|(?:English\s+)?words?\b|(?:English\s+)?characters?\b|英文字符|字符|中文字|汉字|字(?!节|段|母|体|典|符串))/gi;
+    // A word count can describe a wallet recovery phrase inside the topic.
+    const m=Array.from(topic.matchAll(pattern)).find(match =>
+      !/^words?$/i.test(match[3]) || !/^\s+(?:seed|recovery|mnemonic)\s+phrase\b/i.test(topic.slice(match.index+match[0].length)));
+    if (!m) return null;
+    const unit=/词|word/i.test(m[3]) ? 'words' : (/汉字|中文字/u.test(m[3]) || (m[3]==='字' && lang==='zh')) ? 'han' : 'characters';
+    const prefix=topic.slice(0,m.index).trimEnd();
+    const suffix=topic.slice(m.index+m[0].length).trimStart();
+    let min=Number(m[1]), max=Number(m[2] || m[1]);
+    if (!m[2]) {
+      if (/(?:at most|up to|no more than|under|less than|不超过|最多|以内|控制在)$/i.test(prefix) || /^(以内|以下)/.test(suffix)) {
+        min=0;
+        if (/\b(?:under|less than)$/i.test(prefix)) max--;
+      } else if (/(?:at least|no fewer than|至少|不少于)$/i.test(prefix) || /^以上/.test(suffix)) max=Infinity;
+      else if (/(?:about|around|roughly|approximately|约|大约)$/i.test(prefix) || /^左右/.test(suffix)) {
+        min=Math.floor(min*0.9);
+        max=Math.ceil(max*1.1);
+      }
+    }
+    return {min,max,unit};
+  }
+
+  function lengthDescription({min,max,unit},L) {
+    const range=min===max ? String(min) : !min ? '≤'+max : !Number.isFinite(max) ? '≥'+min : min+'–'+max;
+    return range+' '+(unit==='words' ? L('词','words') : unit==='han' ? L('字','Chinese characters') : L('字符','characters'));
+  }
+
+  // Derive requirements from the user's brief before adding UI or model instructions.
+  function requirements(topic) {
+    // Remove negative instructions before looking for positive language cues.
+    const excluded=new Set();
+    const exclude=(_,language)=>{
+      excluded.add(/English|英文|英语/i.test(language) ? 'en' : 'zh');
+      return ' ';
+    };
+    const positive=topic
+      .replace(/\b(?:do not|don['’]t|never|avoid|no|not)\s+(?:(?:write|writing|use|using|reply|respond|output|answer)\s+)?(?:in\s+)?(?:simplified |traditional )?(Chinese|English)\b/gi,exclude)
+      .replace(/(?:不要|别|禁止|不用|无需|不允许|避免)(?:再)?\s*(?:使用|采用|用|以|输出|写成|写|翻译成)?\s*(?:简体|繁体)?(中文|英文|英语)/gu,exclude);
+    const en = /(?:^|[，。！？、,;；\s])(?:英文|英语)(?=[：:，。！？、,;；\s0-9]|$)|(?:用|以|写成|译成|输出|全|纯|语言[：: ]*)\s*(?:[自然地道流畅简洁口语化、的]{1,12})?(?:英文|英语)|(?:英文|英语)(?:单词|写|发帖|输出|版|字符|撰写|回答)|\b(?:in|into|use|only|language:)\s+(?:plain |natural )?English\b|\bEnglish only\b/i.test(positive);
+    const zh = /(?:^|[，。！？、,;；\s])中文(?=[：:，。！？、,;；\s0-9]|$)|(?:用|以|写成|译成|输出|全|纯|语言[：: ]*)\s*(?:简体|繁体)?中文|中文(?:写|发帖|输出|版|撰写|回答)|\b(?:in|into|use|only|language:)\s+(?:simplified |traditional )?Chinese\b|\bChinese only\b/i.test(positive);
+    const other = /中英双语|中英文|英汉双语|\bbilingual\b|(?:用|以|译成)(?:法|德|日|韩|西班牙|俄|阿拉伯)语|\b(?:in|into) (?:Japanese|Korean|Spanish|French|German|Russian|Arabic)\b/i.test(topic);
+    const han = (topic.match(/\p{Script=Han}/gu) || []).length;
+    const latin = (topic.match(/[a-z]/gi) || []).length;
+    const lang = other || (en && zh) || excluded.size===2 ? 'auto'
+      : excluded.has('zh') ? 'en' : excluded.has('en') ? 'zh' : en ? 'en' : zh ? 'zh'
+      : han && han * 3 >= latin ? 'zh' : latin ? 'en' : 'auto';
+    const numbers = ['zero','one','two','three','four','five','six','seven','eight','nine','ten'];
+    const enCount = /\b([2-9]|10|two|three|four|five|six|seven|eight|nine|ten)[ -]+(?:(?:practical|different|beginner-friendly|simple|quick|actionable|useful|easy|key|important|short|safety|security|beginner|web3|trading|essential|concrete)[ -]+){0,4}(?:tips|steps|ways|rules|ideas|suggestions|recommendations|examples|mistakes|points|lessons|reasons|checks|strategies)\b/i.exec(topic);
+    const zhCount = /(?:^|[^\d])([2-9]|10|[两二三四五六七八九十])\s*(?:条|个|点|项|步)(?:实用|安全|具体|简短|可操作|的|新手|入门|交易|小|\s){0,8}(?:建议|提示|技巧|方法|要点|步骤|规则|经验|例子|注意事项|误区|原因|策略|做法|提醒)/u.exec(topic);
+    const token = (enCount || zhCount)?.[1].toLowerCase();
+    const count = !token ? 0 : Number(token) || (enCount ? numbers.indexOf(token) : '零一二三四五六七八九十'.indexOf(token.replace('两','二')));
+    return {lang,count,length:requestedLength(topic,lang)};
+  }
+
+  function impossible(length) {
+    if (!length) return false;
+    const {min,max,unit}=length;
+    const lowerBound=unit==='words' ? 2*min-1 : unit==='han' ? 2*min : min;
+    return min>max || max<1 || lowerBound>280;
+  }
+
+  function grokWebPrompt(brief, rules, retry) {
+    const {lang,count} = rules;
+    const lines = lang==='zh' ? [
+      '请用中文写一条完整、自然的 X 短帖。写作要求如下。',
+      brief,
+      '保留要求中的每个要点。每句都用句号、问号或感叹号结尾，最多 280 加权字符。不要标题、链接、@账号、解释或 Markdown，不虚构经历、新闻或数据。',
+      count && '恰好写 ' + count + ' 条不同的要点，每条都要写完整。用 1) 2) 这样的连续数字编号，每条都带句末标点，全部写在同一行。',
+      retry && '上一版未通过检查。请重新写完整正文，核对语言、要点数和长度。',
+      '整条回答只写一行，正文前写 XGSPOST 和一个空格，正文后写一个空格和 XGSEND。标记不计入正文长度。'
+    ] : [
+      lang==='en' ? 'Write one complete X post in English only. Follow this brief.' : 'Write one complete X post in the language requested in the brief, or use the language of the brief.',
+      brief,
+      'Keep every requested point. End each sentence with a period, question mark or exclamation mark. Stay within 280 weighted characters including spaces. No title, links, mentions, explanations, Markdown or invented facts or experiences.',
+      count && 'Include exactly ' + count + ' distinct, complete items. Number them consecutively with 1) 2) and so on, all on one line. End each item with punctuation.',
+      retry && 'Rewrite the whole post. Check the required language, number of items and length before answering.',
+      'On a single line, put XGSPOST and one space before the post, then one space and XGSEND after it. These markers do not count toward the limit.'
+    ];
+    return lines.filter(Boolean).join('\n');
+  }
+
+  function inspectGrokWeb(raw, rules, L) {
+    const incomplete = {error:L('正文过短或不完整，请生成完整句子', 'Post is too short or incomplete')};
+    const text = typeof raw==='string' ? raw.trim() : '';
+    const match=/^XGSPOST\s+([\s\S]+?)\s+XGSEND$/u.exec(text);
+    if (!match) return {error:L('Grok 正文不完整，缺少起止标记', 'Missing Grok post markers')};
+    const body=match[1];
+    if (/XGSPOST|XGSEND/i.test(body)) return {error:L('正文标记格式有误', 'Unexpected post markers')};
+    const post=inspect(body,L);
+    if (post.error) return post;
+    const {lang,count,length}=rules;
+    const words = text => (text.match(/[a-z0-9]+(?:['’-][a-z0-9]+)*/gi)||[]).length;
+    const englishWords = text => (text.match(/[a-z]+[a-z0-9]*(?:['’-][a-z0-9]+)*/gi)||[]).length;
+    const han = text => (text.match(/\p{Script=Han}/gu)||[]).length;
+    if (lang==='en' && (!/[a-z]/i.test(post.text) || /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(post.text))) {
+      return {error:L('要求英文，生成的正文语言不符', 'Expected an English post')};
+    }
+    if (lang==='zh' && !han(post.text)) return {error:L('要求中文，生成的正文语言不符', 'Expected a Chinese post')};
+    const parts = [];
+    if (count) {
+      const marks=[...post.text.matchAll(/(?<=^|[\s。！？；])(\d{1,2})(?:[)）、]|\.(?!\d))\s*/gu)];
+      const invalid={error:L('需要 ' + count + ' 条完整且不同的编号内容', 'Expected ' + count + ' distinct numbered items')};
+      if (marks.length!==count || marks[0].index!==0) return invalid;
+      const seen=new Set();
+      for (const [index,mark] of marks.entries()) {
+        const part=post.text.slice(mark.index+mark[0].length,marks[index+1]?.index).trim();
+        const key=part.toLowerCase().replace(/[\s\p{P}\p{S}]/gu,'');
+        if (Number(mark[1])!==index+1 || !key || seen.has(key) ||
+            (lang==='en' && englishWords(part)<2) || (lang==='zh' && han(part)<3)) return invalid;
+        seen.add(key);
+        parts.push(part);
+      }
+    } else parts.push(post.text);
+    const wordCount=words(parts.join(' '));
+    if (length) {
+      const actual=length.unit==='words' ? wordCount : length.unit==='han' ? han(post.text) : Array.from(post.text).length;
+      if (actual<length.min || actual>length.max) {
+        const expected=lengthDescription(length,L);
+        return {error:L('字数不符合要求，需要 '+expected+'，实际为 '+actual, 'Expected '+expected+', received '+actual)};
+      }
+    }
+    if (lang==='en' && englishWords(post.text)<4 && !(length?.unit==='words' && length.max<=4)) return incomplete;
+    if (parts.some(s=> !/[。！？.!?]["”’')）]*$/u.test(s) || /(?:\.{3}|…|\b(?:and|or|at|your|the|a|an|in|to|with|of|for|from|on|by|before|after))[.!?]?$/i.test(s))) return incomplete;
+    return post;
+  }
+
   // Preview and scheduled drafts use the same validation. Only generation may be retried.
   async function draft(job, { verify, generate, L }) {
-    const prompt = [
+    const web = job.providerId === 'grok-web';
+    const rules = web ? requirements(job.topic) : null;
+    if (web && impossible(rules.length)) {
+      throw new Error(L('字数要求与单帖 280 加权字符上限冲突，请调整后再试。', 'Requested length cannot fit one post. Adjust the brief.'));
+    }
+    // Both web attempts share a deadline, leaving 40 s of the scheduler's 180 s for checks and publication.
+    const draftBy = Date.now() + 140000;
+    const prompt = web ? '' : [
       '写一条可直接发布的 X 原创短帖。使用要求指定的语言，否则沿用输入语言。',
       '写作主题与风格：' + shortBrief(job.topic),
       '单条短帖的长度限制优先于上述字数要求。只选一个具体细节和一个清晰观察，篇幅不足时省略次要要求。不要虚构个人经历、新闻、数据或引用。',
@@ -64,9 +198,26 @@
     let error;
     for (let attempt = 0; attempt < 2; attempt++) {
       const settings = await verify();
-      const retry = attempt ? '\n上次未通过校验：' + error + '。请重新写一句完整的短帖，中文不超过 80 字，英文不超过 180 个字符。' : '';
-      const result = await generate(prompt + retry, { settings, providerId: job.providerId, timeoutMs: 55000,
-        threadDraft: job.providerId === 'openai-compatible' });
+      let result;
+      if (web) {
+        const remaining = draftBy - Date.now();
+        if (remaining < 15000) {
+          throw new Error(L('剩余时间不足以完成起草，未发布。','Not enough time to finish drafting. Nothing published.'));
+        }
+        result = await generate(grokWebPrompt(job.topic, rules, attempt), {
+          settings, providerId: job.providerId, timeoutMs: Math.min(110000, remaining), scheduledPost: true, check: verify,
+        });
+        if (Date.now() > draftBy || result?.timedOut) {
+          throw new Error(result?.timedOut && result.error || L('起草超时，未发布。','Drafting timed out. Nothing published.'));
+        }
+        if (result?.ok && result.provider !== job.providerId) {
+          throw new Error(L('未收到 Grok 网页版的结果，未发布。','Missing Grok web result. Nothing published.'));
+        }
+      } else {
+        const retry = attempt ? '\n上次未通过校验：' + error + '。请重新写一句完整的短帖，中文不超过 80 字，英文不超过 180 个字符。' : '';
+        result = await generate(prompt + retry, { settings, providerId: job.providerId, timeoutMs: 55000,
+          threadDraft: job.providerId === 'openai-compatible' });
+      }
       if (job.providerId === 'x-grok' && ((!result?.ok && !result?.error) || (result?.provider && result.provider !== 'x-grok'))) {
         throw new Error(L('X Grok 当前不可用，请检查配置或选择其他模型。','X Grok is unavailable. Check the settings or choose another provider.'));
       }
@@ -76,7 +227,7 @@
         }
         error = result.error;
       } else {
-        const post = inspect(result.text, L);
+        const post = web ? inspectGrokWeb(result.text, rules, L) : inspect(result.text, L);
         if (!post.error) return post;
         if (post.refused) throw new Error(post.error);
         error = post.error;
@@ -94,7 +245,7 @@
         throw new Error(L('已超出计划时间窗口', 'Outside the scheduled window'));
       }
       const fields = config(settings);
-      if (!['x-grok','glm','openai-compatible'].includes(job.providerId) ||
+      if (!['x-grok','grok-web','glm','openai-compatible'].includes(job.providerId) ||
           Object.keys(fields).some(k => fields[k] !== job[k])) {
         throw new Error(L('模型配置已更改，请重新定时', 'AI configuration changed. Reschedule this post.'));
       }

@@ -3,7 +3,7 @@
  * 工具栏优先切换当前 X 页的面板。旧页面未加载脚本时保留原页并另开首页。
  */
 if (typeof importScripts === 'function') {
-  importScripts('core/x-publisher.js', 'core/reply-test.js', 'core/automation-service.js', 'core/scheduler.js', 'core/workspace.js');
+  importScripts('core/x-publisher.js', 'core/reply-test.js', 'core/automation-service.js', 'core/scheduler.js', 'core/workspace.js', 'core/grok-web.js');
 }
 
 (function (root) {
@@ -226,8 +226,7 @@ if (typeof importScripts === 'function') {
 
   async function checkScheduleProvider(job) {
     if (job.providerId === 'glm') {
-      const saved = await chrome.storage.local.get('xguruGlmKey');
-      if (!String(saved.xguruGlmKey || '').trim()) throw new Error('请先在扩展选项中保存智谱密钥 / Save the GLM key in extension options first');
+      await glmSettings();
     } else if (job.providerId === 'x-grok') {
       const config = await getXaiConfig();
       if (job.model && config.model !== job.model) {
@@ -243,15 +242,52 @@ if (typeof importScripts === 'function') {
     }
   }
 
-  async function callGlm(prompt) {
-    // This key is never returned to the page or used with a configurable host.
+  const GLM_BASE = 'https://open.bigmodel.cn/api/paas/v4';
+  const GLM_FLASH = 'glm-4.7-flash';
+
+  async function glmSettings() {
+    const data = await chrome.storage.local.get(['xguruGlmKey', 'xgsGlmVerified', 'xgsGlmInvalid']);
+    const apiKey = String(data.xguruGlmKey || '').trim();
+    if (!apiKey) throw new Error('请先在扩展选项中保存智谱密钥 / Save the GLM key in extension options first');
+    if (data.xgsGlmInvalid) throw new Error('智谱身份验证失败 (401)，请更换标准 API 密钥。');
+    const verified = data.xgsGlmVerified === true;
+    // Existing manual configurations keep their original model.
+    return {apiKey, verified, model: verified ? GLM_FLASH : 'glm-5.3-flash'};
+  }
+
+  async function markRejectedKey(error, key) {
+    if (error.status !== 401) return;
     const saved = await chrome.storage.local.get('xguruGlmKey');
-    const apiKey = saved.xguruGlmKey;
-    if (!apiKey) throw new Error('请在扩展程序选项中保存智谱密钥');
-    return callOpenAiCompat({
-      baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-5.3-flash',
-      apiKey, prompt, fixedGlm: true,
+    if (saved.xguruGlmKey === key) await chrome.storage.local.set({xgsGlmInvalid:true});
+  }
+
+  async function configureGlm(key, reuse = false) {
+    if (reuse) key = (await chrome.storage.local.get('xguruGlmKey')).xguruGlmKey;
+    const apiKey = typeof key === 'string' ? key.trim() : '';
+    if (!apiKey || !/^[!-~]{1,512}$/.test(apiKey)) throw new Error('请输入有效的智谱标准 API Key。');
+    const reply = await callOpenAiCompat({
+      baseUrl:GLM_BASE, model:GLM_FLASH, apiKey, fixedGlm:true, probe:true,
+      prompt:'Reply with exactly OK and nothing else.',
+    }).catch(async error => {
+      if (reuse) await markRejectedKey(error, apiKey);
+      throw error;
     });
+    if (reuse && (await chrome.storage.local.get('xguruGlmKey')).xguruGlmKey !== key) {
+      throw new Error('智谱配置已更改，请重新验证。');
+    }
+    if (!/^OK[.!。！]?$/i.test(reply)) throw new Error('智谱未返回预期的测试结果，未更改原配置。');
+    await chrome.storage.local.set({ xguruGlmKey:apiKey, xgsGlmVerified:true, xgsGlmInvalid:false });
+    return {ok:true,model:GLM_FLASH};
+  }
+
+  async function callGlm(prompt) {
+    const {apiKey,model} = await glmSettings();
+    try {
+      return await callOpenAiCompat({baseUrl:GLM_BASE,model,apiKey,prompt,fixedGlm:true});
+    } catch (error) {
+      await markRejectedKey(error, apiKey);
+      throw error;
+    }
   }
 
   async function callSavedCustom(payload) {
@@ -297,6 +333,8 @@ if (typeof importScripts === 'function') {
           model,
           messages: [{ role: 'user', content: prompt }],
           temperature: 0.7,
+          ...(payload.fixedGlm && model === GLM_FLASH ? {thinking:{type:'disabled'}} : {}),
+          ...(payload.probe ? {max_tokens:32} : {}),
         }),
       });
       if (!res.ok) {
@@ -304,7 +342,7 @@ if (typeof importScripts === 'function') {
           throw new Error(`xAI API 请求失败 (HTTP ${res.status}) / Check your xAI API key, model and quota.`);
         }
         if (payload.fixedGlm) {
-          if (res.status === 401) throw new Error('智谱身份验证失败 (401)，请在扩展程序选项中更换智谱密钥');
+          if (res.status === 401) throw Object.assign(new Error('智谱身份验证失败 (401)，请使用开放平台标准 API 密钥。Coding Plan 额度不适用于此插件。'), {status:401});
           const data = await res.json().catch(() => null);
           const code = String(data?.error?.code || '').replace(/[^0-9]/g, '').slice(0, 8);
           throw new Error(`智谱 GLM 请求失败 (HTTP ${res.status}${code ? ', ' + code : ''})`);
@@ -340,10 +378,21 @@ if (typeof importScripts === 'function') {
 
   if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
     const readDiscovery = createDiscoveryTransport(chrome.tabs);
+    const grokWeb = root.XP?.grokWeb?.createTransport(chrome);
     chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (!msg || !msg.type) return false;
+      if (msg.type === 'xgs:grok-web' && grokWeb) {
+        grokWeb(msg,sender).then(sendResponse, () => sendResponse({ok:false,error:'Grok 页面不可用，请刷新 X。'}));
+        return true;
+      }
       if (msg.type === 'harvey:options') {
         chrome.runtime.openOptionsPage().then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false }));
+        return true;
+      }
+      if (msg.type === 'xgs:glm-setup') {
+        if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL('src/options/permissions.html')) return false;
+        configureGlm(msg.key, msg.reuse === true).then(sendResponse).catch(err => sendResponse({ok:false,
+          error: /^(智谱|请输入有效|模型|API 返回内容为空)/.test(err.message) ? err.message : '无法连接智谱或保存配置，请检查网络后重试。'}));
         return true;
       }
       if (msg.type === 'xguru:discover-read') {
@@ -367,7 +416,7 @@ if (typeof importScripts === 'function') {
     });
   }
 
-  const api = { X_HOME_URL, isXDomainUrl, handleActionClick, normalizeDiscoveryRequest, discoveryUrl, matchesDiscoveryUrl, createDiscoveryTransport, checkScheduleProvider, callGlm, callOpenAiCompat };
+  const api = { X_HOME_URL, isXDomainUrl, handleActionClick, normalizeDiscoveryRequest, discoveryUrl, matchesDiscoveryUrl, createDiscoveryTransport, checkScheduleProvider, configureGlm, callGlm, callOpenAiCompat };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.XP = Object.assign(root.XP || {}, { background: api });
 })(typeof globalThis !== 'undefined' ? globalThis : this);

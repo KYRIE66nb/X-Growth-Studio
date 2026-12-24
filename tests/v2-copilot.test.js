@@ -3171,7 +3171,7 @@ test('爆款公式解读接入三端 AI 路由、冷却与每日刷新策略、�
   assert.ok(mainSrc.includes('focusTopicInputAtEnd'));
   assert.ok(mainSrc.includes('inp.setSelectionRange(end, end)'));
   const brain = require('../src/core/ai-brain.js');
-  assert.deepEqual(brain.listProviders().map(p => p.id).sort(), ['glm', 'openai-compatible', 'x-grok']);
+  assert.deepEqual(brain.listProviders().map(p => p.id).sort(), ['glm', 'grok-web', 'openai-compatible', 'x-grok']);
   assert.ok(mainSrc.includes('sharedAiBrain'));
   assert.ok(mainSrc.includes('isAiProviderAutoReady'));
 });

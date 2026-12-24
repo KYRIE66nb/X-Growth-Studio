@@ -2208,7 +2208,7 @@ b { font-weight: 700; }
 .cp-p-acts { display: inline-flex; align-items: center; gap: 5px; }
 .wrap.dark .chip-xs { background: #262a30; border-color: #3a4048; color: var(--fg); }
 .wrap.dark .chip-xs.pri { background: rgba(29,155,240,.16); border-color: rgba(29,155,240,.35); color: #5bc0ff; }
-.ai-engine-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; margin-top: 6px; }
+.ai-engine-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; margin-top: 6px; }
 .ai-engine-card {
   display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: 3px;
   min-width: 0; padding: 8px 4px 7px; border-radius: 12px; background: var(--soft);

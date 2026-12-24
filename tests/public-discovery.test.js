@@ -18,7 +18,7 @@ function element() {
     remove() {}, select() { this.selected = true; }, focus() {},
   };
 }
-function setup({hot, customReady, denyClipboard, send, grokReady, defaultProvider, warning, current = () => true} = {}) {
+function setup({hot, customReady, denyClipboard, send, grokReady, defaultProvider, warning, current = () => true, read, generate} = {}) {
   const shadow = element();
   const document = {
     createElement: () => ({ ...element(), attachShadow: () => shadow }),
@@ -37,20 +37,20 @@ function setup({hot, customReady, denyClipboard, send, grokReady, defaultProvide
   };
   const XP = {
     view: {L: (zh, en) => en, esc: String},
-    discovery: {
+    discovery: read ? require('../src/core/discovery') : {
       isBlue: p => p.isBlueVerified, LIMIT: 30, MAX_BATCHES: 8,
       discover: find('similar'), popular: find('popular'),
     },
   };
   vm.runInNewContext(fs.readFileSync(require.resolve('../src/content/discovery.js'), 'utf8'), {
-    window: {XP}, document, setTimeout:fn=>fn(), chrome: {runtime: {id: 'test'}},
+    window: {XP}, document, setTimeout:fn=>fn(), chrome: {runtime: {id: 'test', sendMessage: read}},
     navigator: {clipboard: {writeText: async text => {
       if (denyClipboard) throw new Error('Unavailable');
       copies.push(text);
     }}},
   });
-  XP.openDiscovery({owner: 'Demo', hot, customReady, grokReady, defaultProvider, isCurrent: current,
-    generate: async (_, opts) => { calls.push(opts.providerId); return {ok:true}; },
+  XP.openDiscovery({owner: 'Demo', acct: {}, hot, customReady, grokReady, defaultProvider, isCurrent: current,
+    generate: generate || (async (_, opts) => { calls.push(opts.providerId); return {ok:true}; }),
     send,
   });
   return {shadow, calls, copies, submit: () => shadow.querySelector('form').onsubmit({preventDefault(){}})};
@@ -186,4 +186,179 @@ test('Closing a pending discovery prevents a later auto-publish',async()=>{
   shadow.querySelector('#close').onclick();
   await task;
   assert.deepEqual(sent,[]);
+});
+
+function grokDialog({ hot = true, generate, posts = 30 } = {}) {
+  const requests = [], reads = [], sent = [];
+  const source = Array.from({length:posts}, (_, i) => ({
+    id: String(9007199254740992001n + BigInt(i)), text:'Topic ' + i, authorHandle:'user' + i,
+    isBlueVerified:true, lang:'en', createdAt: Date.now(), likes:100 - i,
+  }));
+  const ui = setup({ hot, defaultProvider:'grok-web', grokReady:false,
+    read: async request => {
+      reads.push(request);
+      return { ok:true, posts:request.postId ? [{id:'88',text:'Reference'}] : source };
+    },
+    generate: async (prompt, options) => {
+      const { candidates } = JSON.parse(prompt.split('\n').at(-1));
+      requests.push({prompt, options, candidates});
+      return generate(candidates, requests.length);
+    },
+    send: async (post,text) => { sent.push([post.id,text]); return {ok:true}; },
+  });
+  const get = key => ui.shadow.querySelector(key);
+  get('form').querySelector('input').value = 'https://x.com/user/status/88';
+  get('#region').value = 'en';
+  return {...ui, get, requests, reads, sent, cards: () => get('#results').children};
+}
+
+function numbered(candidates) {
+  const lines = candidates.map(c => c.ref + '=What changed in topic ' + c.text.split(' ').at(-1) + '?');
+  return {ok:true, text:lines.join(' ') + ' XGSEND'};
+}
+
+test('Grok web uses 120 seconds and complete references for search terms and similar post batches', async () => {
+  const ui = grokDialog({hot:false,posts:2,generate:candidates => ({ok:true,text:candidates
+    ? 'R02=Which benchmark did you use? R01=SKIP XGSEND' : 'Q01=Fees Q02=Costs XGSEND'})});
+  assert.equal(ui.get('#trial-drafts').hidden, true);
+  await ui.submit();
+  assert.deepEqual(ui.reads.map(r => r.query), [undefined,'Fees','Costs']);
+  assert.equal(ui.requests.length, 2);
+  for (const { options } of ui.requests) {
+    assert.equal(options.providerId,'grok-web');
+    assert.equal(options.replyBatch,true);
+    assert.equal(options.timeoutMs,120000);
+    assert.equal(typeof options.check,'function');
+  }
+  assert.match(ui.requests[0].prompt, /Q01=.*Q02=.*XGSEND/);
+  assert.deepEqual(ui.requests[1].candidates.map(c=>c.ref), ['R01','R02']);
+  assert.equal(ui.cards().length, 1);
+  assert.match(ui.cards()[0].innerHTML, /status\/9007199254740992002/);
+  await ui.cards()[0].querySelector('button').onclick();
+  assert.deepEqual(ui.copies, ['Which benchmark did you use?']);
+  assert.deepEqual(ui.sent, []);
+});
+
+test('Grok web trial calls once, leaves drafts unchecked and cannot replace edits', async () => {
+  const ui = grokDialog({generate:numbered});
+  const trial = ui.get('#trial-drafts');
+  assert.equal(trial.hidden, false);
+  const first = trial.onclick();
+  await trial.onclick();
+  await first;
+  assert.equal(ui.cards().length, 5);
+  assert.equal(ui.requests[0].candidates.length, 5);
+  assert.equal(ui.requests[0].options.trial, true);
+  assert.ok(ui.cards().every(c => !c.querySelector('input').checked && c.querySelector('textarea').value));
+  ui.cards()[0].querySelector('textarea').value = 'Edited draft';
+  await trial.onclick();
+  assert.equal(ui.requests.length, 1);
+  assert.equal(ui.cards()[0].querySelector('textarea').value, 'Edited draft');
+  assert.equal(ui.get('#publish').disabled, true);
+  assert.deepEqual(ui.sent, []);
+  for (const defaultProvider of ['glm','x-grok','openai-compatible']) {
+    const { shadow } = setup({ hot:true, defaultProvider, grokReady:true, customReady:true });
+    assert.equal(shadow.querySelector('#trial-drafts').hidden, true);
+  }
+});
+
+test('incomplete second Grok batch halts a confirmed run and retries only blank drafts without posting', async () => {
+  const ui = grokDialog({ generate:(candidates,n) => n === 2 ? {ok:true,text:'R01=A solid'} : numbered(candidates) });
+  ui.get('#auto').onclick();
+  await ui.get('#confirm').onclick();
+  assert.equal(ui.requests.length, 0);
+  await confirmRun(ui.shadow);
+  assert.equal(ui.requests.length, 2);
+  assert.equal(ui.cards().length, 30);
+  assert.equal(ui.cards().filter(c => c.querySelector('textarea').value).length, 15);
+  assert.equal(ui.get('#raw-answer').textContent, 'R01=A solid');
+  assert.match(ui.get('#notice').textContent, /cancelled/);
+  assert.deepEqual(ui.sent, []);
+  const manual = ui.cards()[15].querySelector('textarea');
+  manual.value = 'Manual reply';
+  manual.oninput();
+  await ui.get('#retry-drafts').onclick();
+  assert.equal(ui.reads.length, 1);
+  assert.equal(ui.requests.length, 3);
+  assert.equal(ui.requests[2].candidates.length, 14);
+  assert.equal(ui.requests[2].options.replyBatch, true);
+  assert.equal(ui.requests[2].options.timeoutMs, 120000);
+  assert.equal(ui.get('#retry-drafts').hidden, true);
+  assert.equal(manual.value, 'Manual reply');
+  assert.ok(ui.cards().every(c => !c.querySelector('input').checked && c.querySelector('textarea').value));
+  await ui.cards()[16].querySelector('button').onclick();
+  assert.deepEqual(ui.copies, ['What changed in topic 16?']);
+  assert.deepEqual(ui.sent, []);
+});
+
+test('Grok stalled output is local plain text only and clears on region change without another provider call', async () => {
+  const partial = '<img src=x>R01=Longer';
+  for (const hot of [true, false]) {
+    const ui = grokDialog({hot, generate:() => ({ok:false, partial, timedOut:true, error:'Grok incomplete'})});
+    if (hot) await ui.get('#trial-drafts').onclick();
+    else await ui.submit();
+    assert.equal(ui.requests.length, 1);
+    assert.equal(ui.requests[0].options.providerId, 'grok-web');
+    assert.equal(ui.cards().length, hot ? 5 : 0);
+    assert.ok(ui.cards().every(c => !c.querySelector('textarea').value && c.querySelector('button').disabled));
+    assert.equal(ui.get('#raw-answer').textContent, partial);
+    assert.equal(ui.get('#raw-answer').innerHTML, undefined);
+    assert.equal(ui.get('#raw-panel').hidden, false);
+    ui.get('#region').onchange();
+    assert.equal(ui.get('#raw-panel').hidden, true);
+    assert.equal(ui.get('#raw-answer').textContent, '');
+    assert.deepEqual(ui.sent, []);
+  }
+});
+
+test('stopping an active Grok request invalidates its check and prevents later batches or sends', async () => {
+  const ui = grokDialog({generate:candidates => {
+    ui.get('#stop').onclick();
+    return numbered(candidates);
+  }});
+  ui.get('#auto').onclick();
+  await confirmRun(ui.shadow);
+  assert.equal(ui.requests.length, 1);
+  assert.throws(ui.requests[0].options.check, /Stopped/);
+  assert.equal(ui.cards().length, 0);
+  assert.deepEqual(ui.sent, []);
+});
+
+test('existing API paths keep JSON payloads, original options and preview-only behavior', async () => {
+  for (const defaultProvider of ['glm','x-grok','openai-compatible']) {
+    const requests = [], sent = [];
+    const {shadow,submit} = setup({hot:true,defaultProvider,customReady:true,grokReady:true,
+      read: async () => ({ok:true,posts:[{id:'42', authorHandle:'demo42', isBlueVerified:true, text:'Topic 42',
+        createdAt:Date.now(), lang:'en', likes:450}]}),
+      generate: async (prompt,options) => {
+        requests.push({prompt,options:{...options}});
+        return {ok:true,text:'[{"id":"42","reply":"A specific detail"}]'};
+      },
+      send: async post => { sent.push(post.id); return {ok:true}; },
+    });
+    shadow.querySelector('#region').value = 'en';
+    await submit();
+    assert.equal(requests.length,1);
+    assert.doesNotMatch(requests[0].prompt,/XGSEND|R01=/);
+    assert.deepEqual(JSON.parse(requests[0].prompt.split('\n').at(-1)).candidates,[{id:'42',text:'Topic 42'}]);
+    assert.deepEqual(requests[0].options,defaultProvider === 'openai-compatible'
+      ? {providerId:defaultProvider,threadDraft:true} : {providerId:defaultProvider,timeoutMs:55000});
+    assert.equal(shadow.querySelector('#results').children[0].querySelector('textarea').value,'A specific detail');
+    assert.deepEqual(sent,[]);
+  }
+});
+
+test('a complete Grok web run requires fresh consent and posts once per verified author', async () => {
+  const ui = grokDialog({generate:numbered});
+  ui.get('#auto').onclick();
+  await ui.get('#confirm').onclick();
+  assert.deepEqual(ui.sent, []);
+  assert.deepEqual(ui.requests, []);
+  await confirmRun(ui.shadow);
+  assert.equal(ui.requests.length, 2);
+  assert.equal(ui.sent.length, 30);
+  assert.equal(new Set(ui.sent.map(([id]) => id)).size, 30);
+  assert.deepEqual(ui.sent[0], ['9007199254740992001','What changed in topic 0?']);
+  await confirmRun(ui.shadow);
+  assert.equal(ui.sent.length, 30);
 });

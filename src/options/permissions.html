@@ -12,7 +12,7 @@
   <main>
     <header><img src="../../icons/icon48.png" alt="" width="36" height="36"><strong>X Growth Studio</strong></header>
     <label>界面语言 · Language <select id="language"><option value="auto">跟随网页 · Auto</option><option value="zh">简体中文</option><option value="en">English</option></select></label>
-    <label>默认模型 · Model <select id="provider"><option value="glm">智谱 GLM</option><option value="x-grok">Grok · xAI API</option><option value="openai-compatible">自定义 API · Custom</option></select></label>
+    <label>默认模型 · Model <select id="provider"><option value="glm">智谱 GLM</option><option value="grok-web">X Grok 网页 · Grok Web</option><option value="x-grok">Grok · xAI API</option><option value="openai-compatible">自定义 API · Custom</option></select></label>
     <div id="xai" hidden>
       <label>Grok 模型名 · Model ID <input id="xai-model" type="text" maxlength="128" autocomplete="off" placeholder="填写你的 xAI 模型 ID"></label>
       <label>xAI API Key <input id="xai-key" type="password" autocomplete="off" placeholder="首次填写，留空保留已存密钥"></label>
@@ -29,20 +29,24 @@
     </div>
     <button id="save-model">保存设置 · Save</button>
     <p id="model-status" role="status"></p>
-    <div id="glm">
-    <h1>智谱 GLM-5.3-Flash</h1>
-    <p>密钥仅保存在本机，供插件调用 open.bigmodel.cn。</p>
-    <input type="password" autocomplete="off" id="glm-key" placeholder="智谱 API Key" aria-label="智谱 API Key">
-    <button type="button" id="glm-save">保存智谱密钥</button>
-    <p id="glm-status" role="status"></p>
+    <div id="glm" hidden>
+      <h1>智谱 GLM</h1>
+      <p>请使用智谱开放平台的标准 API 密钥，不支持 Coding Plan。验证会向 open.bigmodel.cn 发送一条简短测试，通过后才在本机保存密钥。验证不会切换默认模型。</p>
+      <p>Use a standard GLM API key. Coding Plan keys are unsupported. A short test is sent to open.bigmodel.cn before saving the key locally. Your default model stays unchanged.</p>
+      <input type="password" autocomplete="off" id="glm-key" placeholder="智谱标准 API Key" aria-label="智谱 GLM API Key">
+      <button type="button" id="glm-save">验证并保存 · Verify and save</button>
+      <button type="button" id="glm-recheck">复验已保存的密钥 · Recheck saved key</button>
+      <p id="glm-status" role="status"></p>
     </div>
-    <h1 id="heading">Custom API access</h1>
-    <p id="instructions">Save your custom API in X Growth Studio’s AI settings, then allow access here.</p>
-    <p id="origin-label">Saved API origin</p>
-    <code id="origin">—</code>
-    <p id="scope-note">Permission applies to this API host. Chrome may grant access across its ports.</p>
-    <button id="grant" type="button" disabled>Allow API access</button>
-    <p id="status" role="status" aria-live="polite"></p>
+    <div id="api-access" hidden>
+      <h1 id="heading">Model API access</h1>
+      <p id="instructions">Save model settings first, then check the host and allow access below.</p>
+      <p id="origin-label">Saved API origin</p>
+      <code id="origin">—</code>
+      <p id="scope-note">Permission applies to this API host. Chrome may grant access across its ports.</p>
+      <button id="grant" type="button" disabled>Allow API access</button>
+      <p id="status" role="status" aria-live="polite"></p>
+    </div>
   </main>
 </body>
 </html>

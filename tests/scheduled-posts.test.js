@@ -109,7 +109,7 @@ test('GLM is the default and a changed model cannot produce a draft', async()=>{
   assert.deepEqual(prompts,[]);
 });
 
-async function openFixture() {
+async function openFixture(settings={}, generate=async()=>({ok:true,text:'Preview draft'})) {
   const requests=[];
   const vm = require('node:vm');
   const fs = require('node:fs');
@@ -144,7 +144,7 @@ async function openFixture() {
     navigator: { clipboard: { writeText:async text=>copied.push(text) } },
   });
   vm.runInContext(fs.readFileSync(require.resolve('../src/content/scheduled-posts'),'utf8'),context);
-  context.XP.scheduledPosts.open({ owner:'Demo', settings:{}, current:()=>true, generate:async()=>({ok:true,text:'Preview draft'}) });
+  context.XP.scheduledPosts.open({ owner:'Demo', settings, current:()=>true, generate });
   await new Promise(resolve=>setImmediate(resolve));
   return { nodes,listeners,copied,requests };
 }
@@ -204,8 +204,11 @@ test('x-grok results must originate from Grok, with no silent provider fallback'
   settings.xaiModel='grok-test';
   const request={...job,...config(settings),autoPublish:true};
   assert.equal(request.model,settings.xaiModel);
-  const response=await execute(request,{...env,generate:async(_p,opts)=>{
+  const response=await execute(request,{...env,generate:async(prompt,opts)=>{
     assert.equal(opts.providerId,'x-grok');
+    assert.equal(opts.scheduledPost,undefined);
+    assert.equal(opts.timeoutMs,55000);
+    assert.doesNotMatch(prompt,/XGSPOST|XGSEND/);
     return {ok:true,provider:'x-grok',text:'Post from the selected model'};
   },publish:async text=>{sent.push(text);return {ok:true};}});
   assert.equal(response.published,true);
@@ -213,6 +216,30 @@ test('x-grok results must originate from Grok, with no silent provider fallback'
   settings.xaiModel='another-model';
   await assert.rejects(execute(request,env), /配置/);
   assert.deepEqual(sent,['Post from the selected model']);
+});
+
+test('Grok web preview keeps only the verified body and schedules it as a draft by default', async()=>{
+  const text='Check the trail before leaving.';
+  const settings={aiProvider:'grok-web',xaiModel:'unrelated-api-model'};
+  const {nodes,requests}=await openFixture(settings,async(prompt,opts)=>{
+    assert.match(prompt,/XGSPOST.*XGSEND/s);
+    assert.equal(opts.providerId,'grok-web');
+    assert.equal(opts.scheduledPost,true);
+    assert.equal(await opts.check(),settings);
+    return {ok:true,provider:'grok-web',text:'XGSPOST '+text+' XGSEND'};
+  });
+  nodes.get('textarea').value='Write about hiking.';
+  await nodes.get('#preview').onclick();
+  assert.equal(nodes.get('#fixed input').checked,true);
+  assert.doesNotMatch(nodes.get('output').textContent,/XGSPOST|XGSEND/);
+  assert.equal(requests.length,1);
+  await nodes.get('form').onsubmit({preventDefault(){}});
+  const job=requests.at(-1);
+  assert.equal(job.action,'add');
+  assert.equal(job.providerId,'grok-web');
+  assert.equal(job.model,'');
+  assert.equal(job.approvedText,text);
+  assert.equal(job.autoPublish,undefined);
 });
 
 test('form resets publication permission after content, time, preview or task changes', async()=>{

@@ -19,7 +19,7 @@ function fixture() {
     if (!fields.has(id)) fields.set(id,{value:'', checked:false});
     return fields.get(id);
   };
-  const chrome = {storage:{local}};
+  const chrome = {storage:{local,onChanged:{addListener(fn){this.listener=fn}}}};
   const open = () => vm.runInNewContext(source('../src/options/settings.js'), {document:{getElementById:el},chrome,URL});
   return {el,stored,chrome,open};
 }
@@ -27,6 +27,46 @@ test('xAI permission is scoped to its own host and only requested for a configur
   const settings={aiProvider:'x-grok',aiBaseUrl:'https://custom.example/v1'};
   assert.equal(getPermissionTarget(settings),null);
   assert.deepEqual(getPermissionTarget({...settings,xaiModel:'my-model'}),{origin:'https://api.x.ai',pattern:'https://api.x.ai/*'});
+});
+test('Grok web saves without a key and hides API controls without changing other providers',async()=>{
+  const html=source('../src/options/permissions.html');
+  assert.match(html, /<option value="grok-web">/);
+  assert.match(html, /<option value="x-grok">Grok · xAI API/);
+  for (const id of ['glm-recheck','api-access']) assert.ok(html.includes(`id="${id}"`));
+  const {el,stored,open}=fixture();
+  stored.settings.aiProvider='x-grok';
+  stored.settings.xaiModel='saved-model';
+  stored.xgsXaiKey='mock-xai';
+  const previous=structuredClone(stored);
+  await open();
+  assert.equal(el('api-access').hidden,false);
+  el('provider').value='grok-web';
+  el('provider').onchange();
+  for (const id of ['glm','xai','custom','api-access']) assert.equal(el(id).hidden,true);
+  await el('save-model').onclick();
+  previous.settings.aiProvider='grok-web';
+  assert.deepEqual(stored,previous);
+  assert.match(el('model-status').textContent,/Grok/);
+  await open();
+  assert.equal(el('provider').value,'grok-web');
+  assert.equal(el('api-access').hidden,true);
+});
+test('custom permissions follow the saved provider and clearing its key preserves xAI',async()=>{
+  const {el,stored,open,chrome}=fixture();
+  stored.xgsXaiKey='mock-xai';
+  await open();
+  el('provider').value='openai-compatible';
+  el('provider').onchange();
+  assert.equal(el('api-access').hidden,true);
+  await el('save-model').onclick();
+  assert.equal(el('api-access').hidden,false);
+  assert.equal(stored.xgsModelKey,'mock-custom');
+  el('forget').checked=true;
+  await el('save-model').onclick();
+  assert.equal(stored.xgsModelKey,'');
+  assert.equal(stored.xgsXaiKey,'mock-xai');
+  chrome.storage.onChanged.listener({settings:{newValue:{aiProvider:'x-grok'}}},'local');
+  assert.equal(el('api-access').hidden,true);
 });
 test('Model settings preserve unrelated preferences, keep provider keys separate and allow forgetting xAI',async()=>{
   const {el,stored,open}=fixture();

@@ -7,7 +7,8 @@
   'use strict';
 
   const BUILTIN_PROVIDERS = [
-    { id: 'x-grok', zh: 'X Grok', en: 'X Grok', kind: 'byok' },
+    { id: 'grok-web', zh: 'X Grok 网页', en: 'Grok on X', kind: 'web' },
+    { id: 'x-grok', zh: 'Grok · xAI API', en: 'Grok · xAI API', kind: 'byok' },
     { id: 'glm', zh: '智谱 GLM', en: 'GLM', kind: 'byok' },
     { id: 'openai-compatible', zh: '自定义 API', en: 'Custom API', kind: 'byok' },
   ];
@@ -50,6 +51,10 @@
     return true;
   }
 
+  function isPageDomError(error) {
+    return /cannot read (?:properties of (?:undefined|null) \(reading ['"]childNodes['"]\)|property ['"]childNodes['"] of (?:undefined|null))/i.test(String(error || ''));
+  }
+
   function createBrain(transport) {
     const t = transport || {};
     const L = typeof t.L === 'function' ? t.L : (zh, en) => (en || zh);
@@ -89,18 +94,19 @@
       }
     }
 
-    async function runGrok(prompt, opts) {
-      if (typeof t.callGrok !== 'function') {
-        return { ok: false, provider: 'x-grok', error: L('当前页面无法访问 X Grok', 'X Grok client unavailable') };
+    async function runGrok(provider, prompt, opts) {
+      const call = provider === 'grok-web' ? t.callGrokWeb : t.callGrok;
+      if (typeof call !== 'function') {
+        return { ok: false, provider, error: L('当前页面无法访问 X Grok', 'X Grok client unavailable') };
       }
       try {
-        const res = await t.callGrok(prompt, opts || {});
+        const res = await call(prompt, opts || {});
         if (!res || !res.ok) {
-          return Object.assign({ provider: 'x-grok' }, res || { ok: false, error: L('Grok 调用失败', 'Grok request failed') });
+          return Object.assign({ provider }, res || { ok: false, error: L('Grok 调用失败', 'Grok request failed') });
         }
-        return Object.assign({ provider: 'x-grok' }, res, { text: String(res.text || '') });
+        return Object.assign({ provider }, res, { text: String(res.text || '') });
       } catch (e) {
-        return { ok: false, provider: 'x-grok', error: (e && e.message) || L('Grok 调用失败', 'Grok request failed') };
+        return { ok: false, provider, error: (e && e.message) || L('Grok 调用失败', 'Grok request failed') };
       }
     }
 
@@ -113,7 +119,9 @@
         }
       },
     });
-    registerLocalProvider('x-grok', { generate: (prompt, _s, opts) => runGrok(prompt, opts) });
+    for (const provider of ['x-grok', 'grok-web']) {
+      registerLocalProvider(provider, { generate: (prompt, _s, opts) => runGrok(provider, prompt, opts) });
+    }
     registerLocalProvider('openai-compatible', { generate: (prompt, s, opts) => runOpenAiCompat(prompt, s, opts) });
 
     async function generate(prompt, opts) {
@@ -148,6 +156,7 @@
     getProvider,
     listProviders,
     resolveProviderId,
+    isPageDomError,
     isProviderReady,
     createBrain,
   };

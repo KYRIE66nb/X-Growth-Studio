@@ -499,6 +499,9 @@
 
   /** 底栏：左侧一眼看同步状态（悬停看明细），右侧是可点的快捷按钮 */
   function renderFoot(m, ui) {
+    let version = '';
+    try { version = root.chrome?.runtime?.getManifest?.().version || (typeof module !== 'undefined' ? require('../../manifest.json').version : ''); }
+    catch (_) { /* Old content scripts can outlive an extension reload. */ }
     const ov = m.updated.overview || 0;
     const oc = m.updated.ocr || 0;
     const contentTime = m.updated.content || 0;
@@ -524,7 +527,7 @@
     return `<div class="foot">
       <span class="sync-st st-${state}" title="${esc(ui.syncNote ? ui.syncNote + '\n' + detail : detail)}"><i></i><span>${esc(text)}</span></span>
       <span class="links">
-        <span class="hx-local">${L("开源版", "Open source")} · 1.3.0</span>
+        <span class="hx-local">${L("开源版", "Open source")}${version ? ' · ' + esc(version) : ''}</span>
         <a class="chip xgs-star" href="https://github.com/KYRIE66nb/X-Growth-Studio" target="_blank" rel="noopener noreferrer" title="${L('在 GitHub 上查看项目并点 Star', 'View and star the project on GitHub')}"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 1.8l3.1 6.4 7.1 1-5.1 5 1.2 7.1-6.3-3.4-6.3 3.4 1.2-7.1-5.1-5 7.1-1Z"/></svg>GitHub Star</a>
       </span>
     </div>`;
@@ -1414,7 +1417,7 @@
 
   function renderSettings(m, ui) {
     const s = m.settings;
-    const provider = ['x-grok','openai-compatible'].includes(s.aiProvider) ? s.aiProvider : 'glm';
+    const provider = ['grok-web','x-grok','openai-compatible'].includes(s.aiProvider) ? s.aiProvider : 'glm';
     const embedSidebar = s.embedSidebar !== false;
     const lang = s.lang === 'zh' || s.lang === 'en' ? s.lang : 'auto';
     const exportDone = !!(ui && ui.exportNote);
@@ -1527,7 +1530,7 @@
         <div class="set-cards">
           <button type="button" class="diag-card" data-act="open-api-options">
             <span class="diag-ic" aria-hidden="true">${ICONS.settings}</span>
-            <span class="diag-txt"><b>${L('模型配置', 'AI setup')}</b><span>${L('智谱、xAI 和自定义 API', 'GLM, xAI & custom API')}</span></span>
+            <span class="diag-txt"><b>${L('模型配置', 'AI setup')}</b><span>${L('X Grok 网页、智谱、xAI 和自定义 API', 'Grok on X, GLM, xAI & custom API')}</span></span>
             <span class="diag-go">${L('打开选项 ↗', 'Options ↗')}</span>
           </button>
           <button type="button" class="diag-card${exportDone ? ' done' : ''}" data-act="export-log">
@@ -1604,6 +1607,11 @@
               <span class="set-lbl-sub">${L('定时发帖、写稿和评论共用', 'Schedules, drafts & replies')}</span>
             </div>
             <div class="ai-engine-grid" data-set-choice="aiProvider" data-val="${provider}">
+              <button type="button" class="ai-engine-card${provider === 'grok-web' ? ' on' : ''}" data-act="set-choice" data-v="grok-web">
+                <span class="ai-eng-art" aria-hidden="true">${AI_ENGINE_SPIRITS.grok}</span>
+                <span class="ai-eng-name">X Grok</span>
+                <span class="ai-eng-sub">${L('网页私密对话', 'Private web chat')}</span>
+              </button>
               <button type="button" class="ai-engine-card${provider === 'x-grok' ? ' on' : ''}" data-act="set-choice" data-v="x-grok">
                 <span class="ai-eng-art" aria-hidden="true">${AI_ENGINE_SPIRITS.grok}</span>
                 <span class="ai-eng-name">Grok</span>
@@ -1612,7 +1620,7 @@
               <button type="button" class="ai-engine-card${provider === 'glm' ? ' on' : ''}" data-act="set-choice" data-v="glm">
                 <span class="ai-eng-art" aria-hidden="true">${AI_ENGINE_SPIRITS.custom}</span>
                 <span class="ai-eng-name">${L('智谱 GLM', 'GLM')}</span>
-                <span class="ai-eng-sub">5.3 Flash</span>
+                <span class="ai-eng-sub">API</span>
               </button>
               <button type="button" class="ai-engine-card${s.aiProvider === 'openai-compatible' ? ' on' : ''}" data-act="set-choice" data-v="openai-compatible">
                 <span class="ai-eng-art" aria-hidden="true">${AI_ENGINE_SPIRITS.custom}</span>
@@ -3675,7 +3683,8 @@
     const id = AB && typeof AB.resolveProviderId === 'function'
       ? AB.resolveProviderId(settings)
       : (settings && settings.aiProvider) || 'glm';
-    if (id === 'glm') return 'GLM 5.3 Flash';
+    if (id === 'glm') return 'GLM';
+    if (id === 'grok-web') return L('X Grok 网页', 'Grok on X');
     if (id === 'openai-compatible') return L('自定义 API', 'Custom API');
     return 'Grok · xAI API';
   }

@@ -4,6 +4,7 @@
   const {settings = {}} = await chrome.storage.local.get('settings');
   const provider = el('provider');
   provider.value = settings.aiProvider || 'glm';
+  let savedProvider = provider.value;
   el('language').value = settings.lang || 'auto';
   el('api-base').value = settings.aiBaseUrl || '';
   el('api-model').value = settings.aiModel || '';
@@ -12,8 +13,17 @@
     el('custom').hidden = provider.value !== 'openai-compatible';
     el('glm').hidden = provider.value !== 'glm';
     el('xai').hidden = provider.value !== 'x-grok';
+    el('api-access').hidden = provider.value !== savedProvider || !['x-grok', 'openai-compatible'].includes(provider.value);
   }
-  provider.onchange = update;
+  provider.onchange = () => {
+    el('model-status').textContent = '';
+    update();
+  };
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local' || !changes.settings) return;
+    savedProvider = changes.settings.newValue?.aiProvider || 'glm';
+    update();
+  });
   update();
   el('save-model').onclick = async () => {
     const status = el('model-status');
@@ -53,6 +63,8 @@
         if (clearXai || xaiKey) changes.xgsXaiKey = clearXai ? '' : xaiKey;
       }
       await chrome.storage.local.set(changes);
+      savedProvider = choice;
+      update();
       if (xai && clearXai) el('xai-model').value='';
       el('xai-key').value='';
       el('xai-forget').checked=false;
@@ -60,7 +72,8 @@
       el('forget').checked=false;
       status.textContent = xai && clearXai ? '已清除 xAI 配置。 xAI configuration cleared.'
         : custom || xai ? '已保存，请核对下方主机并允许访问。 Saved. Check the host below and allow access.'
-          : '已保存，请确认已设置智谱密钥。 Saved. Check your GLM key below.';
+          : choice === 'grok-web' ? '已保存。X Grok 网页无需 API 密钥。 Saved. Grok Web needs no API key.'
+            : '已保存，请确认已设置智谱密钥。 Saved. Check your GLM key below.';
     } catch(e) {
       status.textContent = e.message;
     }

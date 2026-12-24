@@ -8,7 +8,7 @@
   const MAX_HISTORY = 100;
   const MAX_PENDING = 100;
   const STATUSES = ['scheduled', 'running', 'ready', 'sent', 'failed', 'cancelled', 'missed', 'unknown'];
-  const PROVIDERS = ['x-grok', 'glm', 'openai-compatible'];
+  const PROVIDERS = ['grok-web', 'x-grok', 'glm', 'openai-compatible'];
   const installations = new WeakMap();
 
   function normalizeOwner(value) {

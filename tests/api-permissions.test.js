@@ -32,7 +32,7 @@ function fixture(initialSettings, permissionResult = true) {
     documentElement: {},
     getElementById(id) {
       if (!elements.has(id)) elements.set(id, {
-        disabled: false, textContent: '', handlers: {},
+        disabled: false, value: '', textContent: '', handlers: {},
         addEventListener(type, fn) { this.handlers[type] = fn; },
       });
       return elements.get(id);
@@ -113,15 +113,63 @@ test('manifest keeps custom HTTPS access optional and exposes the packaged optio
   assert.ok(fs.existsSync(path.join(root, manifest.options_ui.page)));
 });
 
-test('GLM replacement saves only the dedicated local key and clears the password field', async () => {
-  const f = fixture({});
-  const saved = [];
-  f.chrome.storage.local.set = async data => saved.push(data);
+test('GLM validates a new key in the worker without writing settings or repeating a pending request', async () => {
+  const f = fixture({ aiProvider: 'x-grok', xaiModel: 'demo' });
+  const messages = [], writes = [];
+  f.chrome.storage.local.set = async data => writes.push(data);
+  let finish;
+  f.chrome.runtime = { sendMessage(message) {
+    messages.push(message);
+    return new Promise(resolve => { finish = resolve; });
+  } };
   await mount(f.document, f.chrome);
   const field = f.document.getElementById('glm-key');
+  const save = f.document.getElementById('glm-save');
+  const recheck = f.document.getElementById('glm-recheck');
+  field.value = '   ';
+  await save.handlers.click();
+  assert.deepEqual(messages, []);
   field.value = ' mock-glm-key ';
-  await f.document.getElementById('glm-save').handlers.click();
-  assert.deepEqual(saved, [{xguruGlmKey:'mock-glm-key'}]);
-  assert.equal(field.value,'');
-  assert.deepEqual(f.requests,[]);
+  const pending = save.handlers.click();
+  assert.equal(field.value, '');
+  for (const control of [field, save, recheck]) assert.equal(control.disabled, true);
+  await recheck.handlers.click();
+  assert.deepEqual(messages, [{ type: 'xgs:glm-setup', key: 'mock-glm-key' }]);
+  finish({ ok: true, model: 'mock-flash' });
+  await pending;
+  for (const control of [field, save, recheck]) assert.equal(control.disabled, false);
+  assert.match(f.document.getElementById('glm-status').textContent, /mock-flash/);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(f.requests, []);
+});
+
+test('GLM recheck requests only the saved key and lets the user retry after errors', async () => {
+  const f = fixture({ aiProvider: 'glm' });
+  const messages = [];
+  f.chrome.runtime = { sendMessage: async message => {
+    messages.push(message);
+    if (messages.length === 1) return { ok: false, error: 'GLM HTTP 401' };
+    throw new Error('private transport error');
+  } };
+  await mount(f.document, f.chrome);
+  const recheck = f.document.getElementById('glm-recheck');
+  const status = f.document.getElementById('glm-status');
+  f.document.getElementById('glm-key').value = 'unsaved';
+  await recheck.handlers.click();
+  assert.match(status.textContent, /401/);
+  await recheck.handlers.click();
+  assert.ok(status.textContent);
+  assert.doesNotMatch(status.textContent, /private|unsaved|401/);
+  assert.equal(recheck.disabled, false);
+  assert.equal(f.document.getElementById('glm-save').disabled, false);
+  assert.deepEqual(messages, Array(2).fill({ type: 'xgs:glm-setup', reuse: true }));
+});
+
+test('Grok web never requests API permissions with previously saved API settings', async () => {
+  const f = fixture({ aiProvider: 'grok-web', xaiModel: 'demo', aiBaseUrl: 'https://custom.example/v1' });
+  await mount(f.document, f.chrome);
+  assert.equal(f.document.getElementById('grant').disabled, true);
+  assert.match(f.document.getElementById('status').textContent, /Grok/);
+  await f.click();
+  assert.deepEqual(f.requests, []);
 });

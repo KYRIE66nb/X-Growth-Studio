@@ -18,29 +18,42 @@
   }
 
   function mount(document, chrome) {
+    let zh = false;
+    const L = (cn, en) => zh ? cn : en;
     const keyInput = document.getElementById('glm-key');
     const keyStatus = document.getElementById('glm-status');
-    document.getElementById('glm-save').addEventListener('click', async () => {
-      const key = keyInput.value.trim();
-      if (!key) {
-        keyStatus.textContent = '请输入智谱 API Key';
+    const save = document.getElementById('glm-save');
+    const recheck = document.getElementById('glm-recheck');
+    async function validate(reuse) {
+      if (save.disabled) return;
+      const key = reuse ? '' : keyInput.value.trim();
+      if (!reuse && !key) {
+        keyStatus.textContent = L('请输入智谱标准 API 密钥。', 'Enter a standard GLM API key.');
         return;
       }
+      save.disabled = recheck.disabled = keyInput.disabled = true;
+      keyInput.value = '';
+      keyStatus.textContent = L('正在验证智谱连接…', 'Verifying GLM connection…');
       try {
-        await chrome.storage.local.set({ xguruGlmKey: key });
-        keyInput.value = '';
-        keyStatus.textContent = '已保存在本机。可返回 X 重试，无需刷新。';
+        const result = await chrome.runtime.sendMessage(reuse
+          ? { type: 'xgs:glm-setup', reuse: true } : { type: 'xgs:glm-setup', key });
+        const model = result?.model || 'GLM';
+        keyStatus.textContent = result?.ok
+          ? L(`${model} 验证成功，密钥已保存在本机。`, `${model} verified. Key saved locally.`)
+          : result?.error || L('验证失败，未更改原配置。', 'Verification failed. Your configuration is unchanged.');
       } catch (_) {
-        keyStatus.textContent = '保存失败，请重新打开扩展程序选项。';
+        keyStatus.textContent = L('验证失败，请重新打开扩展程序选项。', 'Verification failed. Reopen extension options to retry.');
+      } finally {
+        save.disabled = recheck.disabled = keyInput.disabled = false;
       }
-    });
+    }
+    save.addEventListener('click', () => validate(false));
+    recheck.addEventListener('click', () => validate(true));
     const button = document.getElementById('grant');
     const status = document.getElementById('status');
     let target = null;
     let revision = 0;
     let requesting = false;
-    let zh = false;
-    const L = (cn, en) => zh ? cn : en;
 
     async function refresh(message) {
       const current = ++revision;
@@ -64,7 +77,9 @@
             ? L('请先保存 xAI 模型名和密钥。', 'Save your xAI model ID and key first.')
             : settings.aiProvider === 'openai-compatible'
               ? L('请先保存 HTTPS 地址或 HTTP 本机回环地址。', 'Save an HTTPS URL or an HTTP loopback URL.')
-              : L('智谱无需额外授权。', 'GLM needs no additional host permissions.');
+              : settings.aiProvider === 'grok-web'
+                ? L('X Grok 网页无需额外授权。', 'Grok Web needs no additional host permissions.')
+                : L('智谱无需额外授权。', 'GLM needs no additional host permissions.');
           return;
         }
         const granted = await chrome.permissions.contains({ origins: [saved.pattern] });

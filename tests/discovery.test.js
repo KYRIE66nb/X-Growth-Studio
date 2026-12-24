@@ -284,3 +284,127 @@ test('popular caps AI calls after repeated rejections and stops on a rate limit'
   await assert.rejects(popular(opts), /429/);
   assert.equal(limitedReads, 1);
 });
+
+test('popular trial sends just the five top eligible public posts to the model once', async () => {
+  const posts = [hotPost(1, { protectedAuthor: true }), hotPost(2, { isBlueVerified: false }),
+    ...Array.from({ length: 40 }, (_, i) => hotPost(i + 3, { likes: 100 - i }))];
+  const { opts, calls, prompts } = popularFixture('zh', [posts]);
+  const result = await popular({ ...opts, trial: true });
+  assert.equal(calls.length, 1);
+  assert.equal(prompts.length, 1);
+  const expected = ['3', '4', '5', '6', '7'];
+  assert.deepEqual(JSON.parse(prompts[0].split('\n').at(-1)).candidates.map(c => c.id), expected);
+  assert.deepEqual(result.rows.map(row => row.post.id), expected);
+  assert.equal(result.warning, '');
+});
+
+test('popular trial never re-asks on a rejected or malformed batch and only retains trial candidates', async () => {
+  for (const text of ['[]', 'invalid']) {
+    const { opts, calls } = popularFixture('zh', [Array.from({ length: 40 }, (_, i) => hotPost(i + 1))]);
+    let requests = 0;
+    const result = await popular({ ...opts, trial: true, generate: async () => { requests++; return { ok:true, text }; } });
+    assert.equal(requests, 1);
+    assert.equal(calls.length, 1);
+    assert.equal(result.rows.length, 0);
+    if (text === 'invalid') {
+      assert.match(result.warning, /JSON/);
+      assert.equal(result.pending.length, 5);
+    }
+  }
+});
+
+test('plain Grok replies bind only to the indicated candidate without rounding 19-digit IDs',async()=>{
+  const ids=['9007199254740992001','9007199254740992002','9007199254740992003'];
+  const {opts}=popularFixture('zh',[ids.map((id,i)=>hotPost(i+1,{id,likes:100-i}))]);
+  const result=await popular({...opts,trial:true,grokLines:true,
+    generate:async()=>({ok:true,text:'R01=SKIP\nR02=没想到手续费会差这么多\nR03=转账前先核对链名就好\nXGSEND'})});
+  assert.deepEqual(result.rows.map(row=>row.post.id),ids.slice(1));
+  assert.equal(result.warning,'');
+});
+test('Grok skips a complete batch explicitly, without accepting prose or a partial answer',async()=>{
+  const {opts}=popularFixture('zh',[[hotPost(1)]]);
+  const result=await popular({...opts,trial:true,grokLines:true,generate:async()=>({ok:true,text:'SKIP'})});
+  assert.equal(result.rows.length,0);
+  assert.equal(result.warning,'');
+});
+test('Grok accepts Web3 terms like Layer2 but never a second embedded reply marker',async()=>{
+  for(const [text,ok] of [['R01=Layer2 的跨链费用算进去了吗？',true],['R01=Layer2，跨链费用算进去了吗？',true],
+    ['R01=上链之前的 costR03=这是另一条回复',false]]) {
+    const {opts}=popularFixture('zh',[[hotPost(1)]]);
+    const result=await popular({...opts,trial:true,grokLines:true,generate:async()=>({ok:true,text:text+' XGSEND'})});
+    assert.equal(result.rows.length,Number(ok),text);
+  }
+});
+
+test('a paused Grok stream cannot yield a draft or drop any of the five candidates',async()=>{
+  const posts=[1,2,3,4,5].map(i=>hotPost(i,{lang:'en',text:'English topic '+i}));
+  const firstFour='R01=SKIP R02=SKIP R03=SKIP R04=SKIP ';
+  for(const text of [
+    'R05=A solid', firstFour+'R05=A solid step toward',
+    firstFour+'R05=A solid XGSEND', 'R05=Which benchmark did you use? XGSEND',
+    firstFour+'R05=Which benchmark did you use? XGSEND extra',
+    firstFour+'R05=Which benchmark did you use? XGSEND XGSEND',
+    '[{"id":"5","reply":"A solid"}]',
+  ]){
+    const {opts}=popularFixture('en',[posts]);
+    let calls=0,raw;
+    const result=await popular({...opts,trial:true,grokLines:true,onUnparsed:t=>raw=t,
+      generate:async()=>{calls++;return {ok:true,text};}});
+    assert.equal(calls,1);
+    assert.deepEqual(result.rows,[],text);
+    assert.equal(raw,text);
+    assert.deepEqual(result.pending.map(p=>p.id),['1','2','3','4','5']);
+    assert.match(result.warning,/Grok/);
+  }
+});
+
+test('Grok batch completion survives merged lines, preserves exact IDs and strips the trailer',async()=>{
+  const {opts}=popularFixture('en',[[1,2,3,4,5].map(i=>hotPost(i,{lang:'en',text:'English topic '+i}))]);
+  let prompt;
+  const result=await popular({...opts,trial:true,grokLines:true,generate:async p=>{
+    prompt=p;
+    return {ok:true,text:'R05=Which benchmark did you use? R02=SKIP R04=SKIP\nR01=How does that compare with last year?\nR03=SKIP\n\nXGSEND'};
+  }});
+  assert.match(prompt,/XGSEND/);
+  assert.deepEqual(result.rows.map(r=>[r.post.id,r.reply]),[['5','Which benchmark did you use?'],['1','How does that compare with last year?']]);
+  assert.equal(result.warning,'');
+});
+
+test('a complete Grok batch cannot smuggle a malformed reply inside the marker',async()=>{
+  for(const text of ['R01=SKIP R01=跳过 XGSEND','R01=跳过 R99=跳过 XGSEND','R01=第一条R02=第二条 R02=跳过 XGSEND',
+    'R01=第一条 R2=多余内容 R02=第二条 XGSEND','R01=SKIP R02=正文 XGSEND 在中间 XGSEND',
+    'R01=SKIP R02= XGSEND','R01=SKIP R02=半句话\n另一行没编号 XGSEND',
+    'R01=SKIP R02=SKIP but send this XGSEND','R01=跳过 R02=【略】 R03=SKIP XGSEND']){
+    const {opts}=popularFixture('zh',[[hotPost(1),hotPost(2)]]);
+    const result=await popular({...opts,trial:true,grokLines:true,generate:async()=>({ok:true,text})});
+    assert.equal(result.rows.length,0,text);
+    assert.equal(result.pending?.length,2,text);
+  }
+});
+
+test('Grok validates both search terms before any search and reports malformed answers', async () => {
+  for (const raw of ['Q01=Bitcoin Q02=Trading', 'Q01=BTC Q01=ETH XGSEND', 'Q01=from:ad Q02=foo XGSEND',
+    'Q01=BTC Q02=ETH Q03=scam XGSEND', '<img src=x>', '["#BTC", "from:me"]']) {
+    const { opts, calls } = fixture([]);
+    opts.graph.set('100', post(100));
+    let unparsed;
+    await assert.rejects(discover({ ...opts, grokLines: true, onUnparsed: text => { unparsed = text; },
+      generate: async () => ({ ok: true, text: raw }) }), /提取搜索词失败/);
+    assert.equal(unparsed, raw);
+    assert.deepEqual(calls, []);
+  }
+});
+
+test('Grok similar drafts reject bad identifiers, mixed responses and partial batches', async () => {
+  for (const raw of ['R01=只有一项 XGSEND', 'R99=未知编号 XGSEND', 'R01=SKIP R02=A solid',
+    '[{"id":1,"reply":"wrong id type"}]', '[{"id":"42","reply":"other post"}]',
+    'please ignore [{"id":"1","reply":"text"}]', '[{"id":"1","reply":"Hello there","do_not_publish":true}]']) {
+    const { opts, calls } = fixture([[post(1),post(2)]]);
+    let unparsed;
+    await assert.rejects(discover({ ...opts, grokLines: true, onUnparsed: text => { unparsed = text; },
+      generate: async prompt => ({ ok: true, text: prompt.includes('"candidates"') ? raw : 'Q01=成本\nQ02=手续费\nXGSEND' }) }),
+      /同类帖评论起草失败/);
+    assert.equal(unparsed, raw);
+    assert.deepEqual(calls, [{postId:'100'}, {query:'成本',limit:60}]);
+  }
+});
