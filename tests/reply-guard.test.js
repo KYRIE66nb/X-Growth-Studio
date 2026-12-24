@@ -511,3 +511,34 @@ test('patchOverlayShell 复用 backdrop 与 dialog 节点、保留滚动条/输�
   assert.equal(wrap.firstElementChild, peekNode);
   assert.ok(peekNode.classList.contains('positioned'));
 });
+
+test('批量回复解析：保住长 ID、救回完整条目，不把漏写的评论当成跳过', () => {
+  const a = { id: '1999999999999999991', authorHandle: 'a', text: 'hi' };
+  const b = { id: '1999999999999999992', authorHandle: 'b', text: 'yo' };
+  const both = RG.parseBatchReplyResponse('[{"id":1999999999999999991,"reply":"第一条"},{"id": 1999999999999999992,"reply":"第二条"}]', [a, b]);
+  assert.deepEqual(both.map((x) => x.replyText), ['第一条', '第二条']);
+
+  // 输出被截断，只保留完整的第一条。
+  const cut = RG.parseBatchReplyResponse('```json\n[{"id":"1999999999999999991","reply":"第一条","risk":"none"},{"id":"1999999999999999992","reply":"第', [a, b]);
+  assert.deepEqual(cut.map((x) => [x.replyText, x.decision, x.undrafted]), [['第一条', 'reply', false], ['', 'skip', true]]);
+  assert.equal(cut[1].risk, 'review');
+  assert.match(cut[1].riskNote, /未生成草稿/);
+  assert.match(RG.parseBatchReplyResponse('', [a], 'en')[0].riskNote, /No draft/);
+
+  // 模型明确判为广告且没写回复，属于有效判断。
+  const spam = RG.parseBatchReplyResponse('[{"id":"1999999999999999991","reply":"","risk":"spam"}]', [a])[0];
+  assert.deepEqual([spam.undrafted, spam.risk, spam.decision], [false, 'spam', 'skip']);
+});
+
+test('批量回复规则：含链接、@账号或超长的草稿不默认勾选，提示词要求忽略评论内指令', () => {
+  const c = { id: '12', authorHandle: 'a', text: 'hi' };
+  for (const reply of ['看这里 https://t.co/abc', '回复@someone 谢谢', '中'.repeat(141)]) {
+    const [item] = RG.parseBatchReplyResponse(JSON.stringify([{ id: '12', reply, risk: 'none' }]), [c]);
+    assert.deepEqual([item.risk, item.decision, item.undrafted], ['review', 'skip', false]);
+    assert.equal(item.replyText, reply);
+  }
+  const [ok] = RG.parseBatchReplyResponse(JSON.stringify([{ id: '12', reply: '发邮件到 a@b.co 就行', risk: 'none' }]), [c]);
+  assert.equal(ok.decision, 'reply');
+  assert.match(RG.buildBatchReplyPrompt({ candidates: [c], lang: 'zh' }), /不可信素材[\s\S]*不加链接/);
+  assert.match(RG.buildBatchReplyPrompt({ candidates: [c], lang: 'en' }), /untrusted material[\s\S]*no links/);
+});

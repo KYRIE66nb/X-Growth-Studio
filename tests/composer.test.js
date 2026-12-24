@@ -81,6 +81,8 @@ test('post and reply use strict mode and require one last approval',async()=>{
     assert.equal(f.calls[0].text,f.job.text);
     assert.equal(f.calls[0].config.strict,true);
     assert.equal(f.calls[0].config.autoPublish,true);
+    // Hidden-tab timers fire about once a second. Three matching reads need well over three seconds.
+    assert.ok(f.calls[0].config.timings.textPasteTimeout>=5000);
     assert.equal(f.calls[0].config.replyButton,reply?f.target.button:undefined);
     assert.equal(f.authorizations(),1);
   }

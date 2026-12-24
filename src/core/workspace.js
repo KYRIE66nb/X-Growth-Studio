@@ -49,19 +49,23 @@
     const seen=new Set();
     const poll=options.pollMs || 400;
     const sleep=()=>new Promise(resolve=>setTimeout(resolve,poll));
+    // X navigates with the history API. Chrome keeps sender.url at the address the document
+    // was loaded from, while sender.tab.url follows the page, so the two often differ.
+    const onX=url=>/^https:\/\/(?:x|twitter)\.com\//.test(url || '');
     const validSender=s=>s?.id===runtime.id && s.frameId===0 && Number.isInteger(s.tab?.id) &&
-      /^https:\/\/(?:x|twitter)\.com\//.test(s.url || '') && s.url===s.tab.url;
+      onX(s.url) && onX(s.tab.url);
 
     async function eligible(t) {
       const [tab,source]=await Promise.all([tabs.get(t.id),tabs.get(t.source)]);
-      return !t.done && source.url===t.origin.url && (!source.pendingUrl || source.pendingUrl===t.origin.url) &&
-        (!t.sending || t.origin.active===source.active) &&
+      return !t.done && (t.detached || (source.url===t.origin.url &&
+          (!source.pendingUrl || source.pendingUrl===t.origin.url) &&
+          (!t.sending || t.origin.active===source.active))) &&
         tab.active===false && !t.preserve && matches(tab.url,t) &&
         (!tab.pendingUrl || matches(tab.pendingUrl,t));
     }
     async function approve(t,sender) {
       if (!t?.sending || !t.dispatched || t.done || t.asked || t.id!==sender.tab.id ||
-          !matches(sender.url,t)) return {ok:false};
+          !matches(sender.tab.url,t)) return {ok:false};
       t.asked=true;
       if (!await eligible(t)) return {ok:false};
       const response=await tabs.sendMessage(t.source,{type:'xgs:confirm',id:t.request.id,owner:t.request.owner},
@@ -79,7 +83,10 @@
       if (pending.size>=6 || (sending && [...pending.values()].some(t=>t.sending))) return error('Another task is running');
       seen.add(request.id);
       if (seen.size>500) seen.delete(seen.values().next().value);
-      const t={request,path,sending,source:sender.tab.id,origin:sender.tab,documentId:sender.documentId};
+      // A scheduled post was approved in advance, so the user may keep browsing in the source tab.
+      // Its document still has to confirm the account and the saved task before submission.
+      const detached=sending && request.scheduled===true && !request.replyToId;
+      const t={request,path,sending,detached,source:sender.tab.id,origin:sender.tab,documentId:sender.documentId};
       pending.set(request.id,t);
       return new Promise(resolve=>{
         const activated=new Set();
@@ -87,9 +94,8 @@
         const onActivated=({tabId,windowId})=>{
           if (t.id==null) activated.add(tabId);
           if (tabId===t.id) { t.preserve=true; finish(error(changed,t.approved)); }
-          // Scheduled work can originate in an inactive tab. An interactive request
-          // must not continue after the initiating user changes tabs.
-          if (sending && t.origin.windowId===windowId && t.origin.active!==(tabId===t.source))
+          // An interactive request must not continue after the initiating user changes tabs.
+          if (sending && !detached && t.origin.windowId===windowId && t.origin.active!==(tabId===t.source))
             finish(error(changed,t.approved));
         };
         const onRemoved=id=>{
@@ -97,7 +103,7 @@
           if (id===t.source || id===t.id) finish(error(changed,t.approved));
         };
         const onUpdated=(id,change)=>{
-          if (id===t.source && (change.status==='loading' || (change.url && change.url!==sender.url))) {
+          if (id===t.source && !detached && (change.status==='loading' || (change.url && change.url!==t.origin.url))) {
             finish(error(changed,t.approved));
           }
           if (id!==t.id || !change.url || (!t.committed && change.url==='about:blank')) return;
@@ -107,7 +113,7 @@
         const events=[[tabs.onActivated,onActivated],[tabs.onRemoved,onRemoved],[tabs.onUpdated,onUpdated]];
         events.forEach(([event,fn])=>event.addListener(fn));
         const timeout=setTimeout(()=>finish(error('X page timed out',t.approved)),
-          options.timeoutMs || (sending ? 55000 : 20000));
+          options.timeoutMs || (sending ? 80000 : 20000));
         const detach=()=>events.forEach(([event,fn])=>event.removeListener(fn));
 
         async function cleanup() {

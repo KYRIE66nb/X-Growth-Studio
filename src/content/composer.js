@@ -122,6 +122,8 @@
       const safe = () => valid(true) && matchesDialog(doc,target,id,author);
       const result = await root.XP.share.fillComposerText(text.trim(), {
         strict:true, autoPublish:true, replyToId:id, replyButton:target?.button,
+        // Chrome runs timers in a hidden tab about once a second, so the visible-page limits are too short.
+        timings:{textPasteTimeout:6000, confirmTimeout:20000},
         beforeSubmit:async()=>{
           if (asked || !safe()) return false;
           asked = true;

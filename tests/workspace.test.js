@@ -37,7 +37,8 @@ function fixture(opts={}) {
         }}},
       owner:'Owner'
     };
-    const sender=()=>({id:background.id,frameId:0,tab:{...tab},url:tab.url,documentId:'doc-'+tab.id});
+    // Chrome keeps sender.url at the load address while X changes tab.url through the history API.
+    const sender=()=>({id:background.id,frameId:0,tab:{...tab},url:'https://x.com/',documentId:'doc-'+tab.id});
     const runtime={id:background.id,onMessage:event(),sendMessage:m=>background.onMessage.ask(m,sender())};
     const result={tab,win,runtime,snapshot,sender,bridge:bridge.install(win,runtime)};
     pages.set(tab.id,result);
@@ -99,7 +100,8 @@ test('ignores unrelated pages, frames, and malformed targets before creating any
   await assert.rejects(f.read('profile','../x'));
   await assert.rejects(f.read('status','1?'));
   await assert.rejects(f.read('constructor'));
-  for(const fields of [{id:'not-this-extension'},{frameId:2},{url:'https://example.org/home'}]) {
+  for(const fields of [{id:'not-this-extension'},{frameId:2},{url:'https://example.org/home'},
+    {tab:{...f.source,url:'https://example.org/home'}}]) {
     assert.equal(await f.background.onMessage.ask({type:'xgs:read',kind:'home',owner:'Owner',id:'good-id-01'},
       {...f.origin.sender(),...fields}),undefined);
   }
@@ -248,6 +250,38 @@ test('an inactive scheduled source can submit while untouched, but not after the
     };
     assert.equal((await f.send()).ok,!activate);
     assert.equal(f.calls.includes('submit'),!activate);
+  }
+});
+
+test('an approved scheduled post goes out while the user browses X or changes tabs',async()=>{
+  for (const browse of [
+    f=>{f.source.url=f.origin.win.location.href='https://x.com/explore';
+      f.tabs.onUpdated.emit(1,{status:'loading',url:f.source.url});},
+    f=>{f.source.active=false;f.tabs.onActivated.emit({tabId:9,windowId:f.source.windowId});}
+  ]) for (const scheduled of [true,false]) {
+    const f=fixture();
+    f.job.scheduled=scheduled;
+    f.controls.beforeSubmit=async()=>{browse(f);return true;};
+    const result=await f.send();
+    assert.equal(result.ok,scheduled);
+    assert.equal(f.calls.filter(c=>c==='submit').length,scheduled?1:0);
+  }
+});
+
+test('a scheduled flag never relaxes replies, account checks, a closed source or an opened temporary tab',async()=>{
+  for (const setup of [
+    f=>{Object.assign(f.job,{authorHandle:'Friend',replyToId:'55'});
+      f.controls.beforeSubmit=async()=>{f.tabs.onActivated.emit({tabId:9,windowId:f.source.windowId});return true;};},
+    f=>{f.controls.beforeSubmit=async()=>{f.origin.win.owner='Other';return true;};},
+    f=>{f.controls.beforeSubmit=async()=>{f.tabs.onRemoved.emit(1);return true;};},
+    f=>{f.controls.beforeSubmit=async()=>{f.tabs.onActivated.emit({tabId:2});return true;};},
+    f=>{f.controls.beforeSubmit=async()=>false;}
+  ]) {
+    const f=fixture();
+    f.job.scheduled=true;
+    setup(f);
+    assert.equal((await f.send()).ok,false);
+    assert.ok(!f.calls.includes('submit'));
   }
 });
 

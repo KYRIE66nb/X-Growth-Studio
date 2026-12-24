@@ -175,7 +175,7 @@ test('a pending publication cannot survive a pause plus immediate resume or a ch
       if (change === 'pause') {
         await f.request('pause');
         await f.request('resume');
-      } else if (change === 'late') f.set(job.when + 60001);
+      } else if (change === 'late') f.set(job.when + 300001);
       else f.jobs()[0][change] = ({when:job.when - 5, autoPublish:false, status:'cancelled'})[change] ?? 'Changed';
       valid = await verify();
       throw Error('Do not send');
@@ -191,11 +191,23 @@ test('a pending publication cannot survive a pause plus immediate resume or a ch
   }
 });
 
+test('a batch post held up by an earlier job still goes out within five minutes, never in the next hour', async () => {
+  for (const [minute, late, status] of [[10, 300000, 'sent'], [58, 180000, 'missed']]) {
+    const f = fixture(async (job, verify) => await verify()
+      ? { ok: true, published: true, draftText: job.approvedText, postId: '99' }
+      : { ok: false, needsCheck: false });
+    const [job] = (await f.batch([slot(2, 'Held up', minute)], {autoPublish: true})).jobs;
+    f.set(job.when + late);
+    await f.alarm(job.id);
+    assert.equal(f.jobs()[0].status, status);
+  }
+});
+
 test('missed, interrupted and browser-startup batches never catch up', async () => {
   let calls = 0;
   const f = fixture(async () => { calls++; });
   const [a, b, c] = (await f.batch([slot(1), slot(2), slot(3)], {autoPublish: true})).jobs;
-  f.set(a.when + 60001);
+  f.set(a.when + 300001);
   await f.alarm(a.id);
   f.set(b.when);
   await f.restart(true);

@@ -337,11 +337,11 @@
     } finally { ui.bmFetchingHandle = null; renderSoon(); }
   }
 
-  function requestReplyGuardSend(id, text, original, author, canSend) {
+  function requestReplyGuardSend(id, text, original, author, canSend, scheduled = false) {
     const owner = handle;
     const current = who => activeOwner(who) && !isRateLimited();
     if (original !== !id || !canSend) return Promise.resolve({ok:false,error:'Missing confirmation'});
-    return window.XP.bridge.send({owner,replyToId:id,text,authorHandle:author},{
+    return window.XP.bridge.send({owner,replyToId:id,text,authorHandle:author,scheduled},{
       current, beforeSubmit:async()=>current(owner) && await canSend() === true
     });
   }
@@ -864,9 +864,9 @@
       publish: text => requestReplyGuardSend('', text, true, '', async () => {
         await verifyClaim();
         return expected.autoPublish === true;
-      }),
+      }, true),
       L: V.L,
-    }).then(respond, e => respond({ ok: false, error: e.message }));
+    }).then(respond, e => respond({ ok: false, error: e.message, needsCheck: e.needsCheck === true }));
     return true;
   });
 
@@ -2895,7 +2895,11 @@
         myHandle: handle,
         lang,
       });
-      const aiRes = await callAiProvider(prompt, { timeoutMs: 55000 });
+      // 网页 Grok 在后台标签页里较慢，需要批量模式的结束判定和更长的时限。
+      const aiRes = await callAiProvider(prompt, settings.aiProvider === 'grok-web' ? {
+        timeoutMs: 120000, replyBatch: true,
+        check: () => { if (seq !== rgScanSeq || !ui.replyGuard.modalOpen || !activeOwner(owner)) throw Error('Stopped'); },
+      } : { timeoutMs: 55000 });
       if (seq !== rgScanSeq) return;
 
       if (!aiRes || !aiRes.ok || !aiRes.text) {
@@ -2906,7 +2910,8 @@
         return;
       }
 
-      const items = RG.parseBatchReplyResponse(aiRes.text, verified);
+      const items = RG.parseBatchReplyResponse(aiRes.text, verified, lang);
+      if (items.every((x) => x.undrafted)) throw Error(V.L('模型未返回有效的回复草稿，请重试', 'No usable reply drafts, please retry'));
       ui.replyGuard.items = items;
       ui.replyGuard.pendingCount = items.filter((x) => x.decision === 'reply').length;
       ui.replyGuard.loading = false;
@@ -2980,7 +2985,10 @@
     if (res && res.ok && res.text) {
       const parsed = C.parseDraftResponse(res.text);
       const nextText = (parsed && parsed.drafts && parsed.drafts[0]) || String(res.text).trim();
-      if (nextText) target.replyText = nextText;
+      if (nextText) {
+        target.replyText = nextText;
+        if (target.undrafted) Object.assign(target, { undrafted: false, risk: 'none', riskNote: '' });
+      }
     } else {
       ui.replyGuard.noticeKind = 'err';
       ui.replyGuard.notice = (res && res.error) || V.L('单条重写失败，请重试', 'Rewrite failed, please retry');
@@ -2995,7 +3003,8 @@
 
     const now = Date.now();
     const toBlock = items.filter((it) => it.decision === 'blacklist' && it.authorHandle);
-    const toSkip = items.filter((it) => it.decision === 'skip' && it.id);
+    // 未生成草稿或结果待核对的评论不是用户主动跳过，不写入永久跳过记录。
+    const toSkip = items.filter((it) => it.decision === 'skip' && it.id && !it.undrafted && !it.needsCheck);
     if (toBlock.length || toSkip.length) {
       acct = await S.update(handle, (a) => {
         for (const it of toBlock) RG.addToBlacklist(a, { handle: it.authorHandle, name: it.authorName, reason: it.blacklistReason || 'skip' }, now);
@@ -3043,7 +3052,12 @@
         item.sendStatus = 'error';
         item.sendError = (res && res.error) || V.L('发送失败', 'Failed');
         failedCnt++;
-        if (res?.needsCheck) { ui.replyGuard.stopRequested = true; break; }
+        if (res?.needsCheck) {
+          // 可能已经发出。移出待发队列，避免再次点击时重复回复。
+          Object.assign(item, { decision: 'skip', needsCheck: true });
+          ui.replyGuard.stopRequested = true;
+          break;
+        }
         if (res && res.rateLimited) {
           acct = await S.update(handle, (a) => S.updateRateLimit(a, '0', null, 429, Date.now()));
           ui.replyGuard.noticeKind = 'err';
@@ -4536,6 +4550,7 @@
       const target = ui.replyGuard && (ui.replyGuard.items || []).find((x) => String(x.id) === String(b.dataset.id));
       if (target && target.sendStatus !== 'sent' && !(ui.replyGuard && ui.replyGuard.sending)) {
         target.decision = v === 'reply' || v === 'blacklist' ? v : 'skip';
+        if (target.decision === 'skip') target.undrafted = target.needsCheck = false;
         ui.replyGuard.pendingCount = ui.replyGuard.items.filter((x) => x.decision === 'reply' && x.sendStatus !== 'sent').length;
         renderRgModalPortal();
       }
@@ -4564,7 +4579,7 @@
       if (ui.replyGuard && Array.isArray(ui.replyGuard.items)) {
         for (const it of ui.replyGuard.items) {
           if (it.sendStatus === 'sent') continue;
-          it.decision = 'skip';
+          Object.assign(it, { decision: 'skip', undrafted: false, needsCheck: false });
         }
         ui.replyGuard.pendingCount = 0;
         renderRgModalPortal();

@@ -123,6 +123,7 @@ test('a confirmed schedule passes the approved text to the bridge once and requi
   assert.deepEqual(outgoing.map(m=>m.type),['xgs:send']);
   assert.equal(outgoing[0].text,approved);
   assert.equal(outgoing[0].owner,owner);
+  assert.equal(outgoing[0].scheduled,true);
   assert.deepEqual(confirmations,[true]);
   assert.equal((await dispatch({type:'xgs:confirm',id:outgoing[0].id,owner})).ok,false);
 });
@@ -138,6 +139,7 @@ test('revoking a schedule or modifying saved text before final confirmation stop
     const result = await run();
     assert.equal(result.ok,false);
     assert.equal(result.published,undefined);
+    assert.equal(result.needsCheck,false);
     assert.deepEqual(confirmations,[false]);
     assert.deepEqual(outgoing.map(m=>m.type),['xgs:send']);
   }
