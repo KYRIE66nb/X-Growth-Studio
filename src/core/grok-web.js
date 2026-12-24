@@ -66,7 +66,7 @@
       // activation. A stopped dialog, changed tab or unrelated window cannot.
       async function showPending() {
         const origin = await tabs.get(sender.tab.id);
-        if (origin.windowId !== sender.tab.windowId || origin.url !== sender.url ||
+        if (origin.windowId !== sender.tab.windowId || origin.url !== sender.tab.url ||
             origin.pendingUrl || origin.discarded) return false;
         // An alarm can start from a background X tab. Wait for the user to
         // return to that same tab. Never activate it over an unrelated tab.
@@ -134,10 +134,10 @@
         const [source, target] = await Promise.all([tabs.get(sender.tab.id), tabs.get(id)]);
         if (preserve || !target.active || source.windowId !== sender.tab.windowId ||
             source.windowId !== target.windowId || !matches(target.url,true) || target.pendingUrl ||
-            source.url !== sender.url || source.pendingUrl || source.discarded) return false;
+            source.url !== sender.tab.url || source.pendingUrl || source.discarded) return false;
         returning = true;
         const restored = await tabs.update(source.id,{active:true});
-        if (preserve || !restored?.active || restored.url !== sender.url) return false;
+        if (preserve || !restored?.active || restored.url !== sender.tab.url) return false;
         const current = await tabs.get(id);
         if (preserve || current.active || !matches(current.url,true) || current.pendingUrl) return false;
         showing = false;

@@ -503,6 +503,23 @@ test('explicit public schedules survive reload and never dispatch twice even aft
   }
 });
 
+test('a failed public post says whether anything may have been published', async () => {
+  for (const [response, expected] of [
+    [{ok:false,error:'Drafting timed out',needsCheck:false}, /未发布.*Not published/],
+    [{ok:false,error:'Result lost',needsCheck:true}, /核对.*Check X/],
+    [{ok:false,error:'Older page script'}, /核对.*Check X/],
+    [{ok:true,draftText:'Text'}, /核对.*Check X/],
+  ]) {
+    const f=fixture({send:(_,msg)=>msg.type==='xguru:schedule-ready' ? {ok:true} : response});
+    const when=f.now()+1000;
+    await f.request('add',{id:'post',topic:'Launch',when,providerId:'x-grok',autoPublish:true});
+    f.setNow(when);
+    await f.alarm('post');
+    assert.equal(f.jobs()[0].status,'failed');
+    assert.match(f.jobs()[0].error,expected);
+  }
+});
+
 test('a draft acknowledgement is not publication, and legacy schedules stay drafts after restart', async()=>{
   const f=fixture();
   const when=f.now()+1000;

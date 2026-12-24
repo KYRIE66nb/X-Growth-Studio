@@ -222,9 +222,9 @@ test('a trial still preserves its private response if the outer timeout or disco
 test('read-only recovery shows one pending Grok tab only for its live initiator and restores that tab',async()=>{
   for(const mode of ['success','moved','stopped','manual','unrelated','typed','rate','late','review','restoreFailure','movedWindow']){
     const f=fixture(),updates=[];
-    const origin={id:7,windowId:3,url:sender.url,active:mode!=='moved'};
+    const origin={id:7,windowId:3,url:'https://x.com/Demo/status/99',active:mode!=='moved'};
     const runtime={id:'test',onMessage:event()};
-    const originSender={...sender,tab:origin};
+    const originSender={...sender,tab:{...origin}}; // X moved on from the load URL. Chrome passes a snapshot.
     f.tab.windowId=3;
     f.tabs.get=async id=>{
       if (id===7 && f.tab.active && mode==='late') {
@@ -287,7 +287,7 @@ test('a temporarily backgrounded origin can resume the same request on return wi
   for(const mode of ['return','hidden','changed','cancelled']){
     const f=fixture();
     f.tab.windowId=3;
-    const origin={id:7,windowId:3,url:sender.url,active:mode==='cancelled'};
+    const origin={id:7,windowId:3,url:'https://x.com/Demo/status/99',active:mode==='cancelled'};
     const runtime={id:'test',onMessage:event()};
     const updates=[],responses=[];
     let writes=0;
@@ -313,7 +313,7 @@ test('a temporarily backgrounded origin can resume the same request on return wi
       responses.push(await resume());
       return responses[1].ok ? {ok:true,text:'XGSPOST A complete post. XGSEND'} : {ok:false};
     };
-    const res=await web().createTransport({tabs:f.tabs,runtime},{timeoutMs:7000})({...msg,scheduledPost:true,renderId:'task'},{...sender,tab:origin});
+    const res=await web().createTransport({tabs:f.tabs,runtime},{timeoutMs:7000})({...msg,scheduledPost:true,renderId:'task'},{...sender,tab:{...origin}});
     assert.equal(res.ok,mode==='return',mode);
     assert.equal(writes,1);
     assert.equal(responses.length,mode==='return'||mode==='hidden'?2:1,mode);

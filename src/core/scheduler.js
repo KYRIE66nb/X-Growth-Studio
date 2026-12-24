@@ -61,7 +61,8 @@
   function errorText(error, fallback) { return String((error && error.message) || error || fallback).slice(0, 500); }
   function alarmName(id) { return ALARM_PREFIX + id; }
 
-  const BATCH_GRACE_MS = 60000;
+  // Jobs run one at a time. A slow draft ahead in the queue must not push a post out of its window.
+  const BATCH_GRACE_MS = 5 * 60000;
   const MIN_GAP_MS = 120000;
   const SKIPPED = { status: 'missed', error: '暂停或错过时段，未补发。Skipped while paused or outside the window.' };
   const UNCERTAIN = { status: 'unknown', error: '任务中断，请到 X 核对，未重试。Interrupted. Check X before trying again.' };
@@ -154,7 +155,7 @@
     const pollMs = opts.pollMs || 500;
     const readyTimeoutMs = opts.readyTimeoutMs || 30000;
     const probeTimeoutMs = opts.probeTimeoutMs || 2000;
-    const runTimeoutMs = opts.runTimeoutMs || 180000;
+    const runTimeoutMs = opts.runTimeoutMs || 240000;
     const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     let jobs = [];
     let recovered = false;
@@ -368,6 +369,7 @@
       if (!job) return;
       if (job.batchId) return publishBatch(job);
       let result;
+      let uncertain = false;
       try {
         const tabId = await readyTab(job.owner, job.autoPublish === true);
         const stillClaimed = await exclusive(async () => {
@@ -380,14 +382,16 @@
           result = { status: 'missed', error: 'Scheduled task was more than 15 minutes late and was skipped' };
         } else {
           // Never fall back to another tab or retry this message: the provider may already have billed the first call.
+          uncertain = true;
           const response = await messageTab(tabId, { type: 'xguru:schedule-run', job }, runTimeoutMs);
+          if (response?.ok === false && response.needsCheck === false) uncertain = false;
           if (!response || response.ok !== true) throw new Error(errorText(response && response.error, 'Draft generation failed'));
           if (!validDraft(response.draftText)) throw new Error('Draft is empty or too long');
           if (job.autoPublish && response.published !== true) throw new Error('Publication was not confirmed');
           result = { status: job.autoPublish ? 'sent' : 'ready', draftText: response.draftText };
         }
       } catch (error) {
-        const note = job.autoPublish ? '请在 X 核对结果，未重试。Check X before trying again. ' : '';
+        const note = !job.autoPublish ? '' : uncertain ? '请在 X 核对结果，未重试。Check X before trying again. ' : '本条未发布。Not published. ';
         result = { status: 'failed', error: note + errorText(error, 'Scheduled task failed') };
       }
       await finish(id, result);

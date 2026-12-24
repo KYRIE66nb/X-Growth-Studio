@@ -26,10 +26,11 @@
     }
 
     async function send(job, controls={}) {
-      const {owner,replyToId,authorHandle,text}=job || {};
+      const {owner,replyToId,authorHandle,text,scheduled}=job || {};
       const {current,beforeSubmit}=controls;
       const url=win.location.href;
-      const valid=()=>win.location.href===url && active(owner) && current(owner)===true;
+      // Browsing X while a scheduled post goes out is fine. Interactive sends stay tied to their page.
+      const valid=()=>(scheduled===true || win.location.href===url) && active(owner) && current(owner)===true;
       if (requests.size || typeof current!=='function' || typeof beforeSubmit!=='function')
         return {ok:false,error:'Missing confirmation or another post is pending'};
       const id=win.crypto.randomUUID();
@@ -41,7 +42,7 @@
           approved=true;
           return true;
         }});
-        const result=await runtime.sendMessage({type:'xgs:send',id,owner,replyToId,authorHandle,text});
+        const result=await runtime.sendMessage({type:'xgs:send',id,owner,replyToId,authorHandle,text,scheduled:scheduled===true});
         if (result?.ok===true && approved) return result;
         if (result?.ok===false) return result;
         return {ok:false,error:changed,needsCheck:approved};
